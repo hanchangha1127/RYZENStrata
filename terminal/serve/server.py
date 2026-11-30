@@ -4077,6 +4077,10 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         cards = hip_visible(cfg)
         if cards:
             env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in cards)
+        if os.name == "nt" and cfg.get("parallel", 1) == 1:
+            # Price the actual prompt buffers before sizing the GPU expert cache on UMA.
+            env.setdefault("STRATA_OWNED_PRICE", "exact")
+            env.setdefault("STRATA_EMBED_VRAM", "1")
         env["STRATA_PREFILL_CPU_SHARE"] = "0"
         env["STRATA_SPLIT_CPU_SHARE"] = "0"
         env["STRATA_PREFILL_CPU_SHARE_BATCH"] = "0"

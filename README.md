@@ -33,7 +33,7 @@ Append `--plan` to check the hardware, SSD, and planned downloads without instal
 
 The model publisher lists 37.6 GB of transformer weights and a 28.8 GB N-gram table. Keep the model on an SSD. The context window, drafter, engine scratch buffers, and operating system need additional memory. The CPU and GPU share one memory pool, so count that memory once. Actual maximum context depends on how much memory the engine and driver can allocate. [Model files and memory requirements](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF#memory-requirements)
 
-The Windows release and the measured before-and-after results are available here. [Windows HIP engine](https://github.com/hanchangha1127/RYZENStrata/releases/tag/ryzen-v0.3.0) · [Ryzen AI Max+ 395 benchmark](docs/bench-results/2026-11-24-ryzen395-q2/README.md)
+The Windows release and the measured before-and-after results are available here. [Windows release](https://github.com/hanchangha1127/RYZENStrata/releases/tag/ryzen-v0.3.1) · [Ryzen AI Max+ 395 benchmark](docs/bench-results/2026-11-24-ryzen395-q2/README.md)
 
 ## Run from source
 

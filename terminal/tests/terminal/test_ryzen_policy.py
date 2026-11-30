@@ -1,4 +1,5 @@
 """Checks for the launch defaults and strict runtime configuration of RYZENStrata."""
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,6 +7,22 @@ import pytest
 
 from strata_cli.launch.settings import LaunchSettings
 from strata_control import ryzen_policy as policy
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows HIP memory placement")
+def test_single_slot_uma_defaults_preserve_explicit_overrides(monkeypatch):
+    from serve.server import child_env
+
+    for key in ("STRATA_OWNED_PRICE", "STRATA_EMBED_VRAM"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = {"ryzen_profile": True, "backend": "hip", "gpu": 0}
+    env = child_env(cfg)
+    assert (env["STRATA_OWNED_PRICE"], env["STRATA_EMBED_VRAM"]) == ("exact", "1")
+    custom = {"STRATA_OWNED_PRICE": "legacy", "STRATA_EMBED_VRAM": "0"}
+    env = child_env({**cfg, "env": custom})
+    assert all(env[key] == value for key, value in custom.items())
+    batch = child_env({**cfg, "parallel": 2})
+    assert all(key not in batch for key in custom)
 
 
 def hardware(cpu="AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", installed=64, arch="gfx1151"):
