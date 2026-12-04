@@ -2,19 +2,21 @@
 
 Version 0.2.21, engine 0.1.67. These are the upstream base versions.
 
-RYZENStrata serves ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO Q2_0 text on the
-integrated gfx1151 GPU of AMD Ryzen AI Max+ 395 and 495 systems. It targets
-Windows x64 and native x86-64 Linux, with at least 64 GiB installed memory.
+RYZENStrata serves text on the integrated gfx1151 GPU of AMD Ryzen AI Max+ 395
+and 495 systems with at least 64 GiB installed memory. The default model,
+ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO Q2_0, supports Windows x64 and native
+x86-64 Linux. The Qwen4-35B-A3B UD-Q4_K_M profile supports Windows x64.
 At least 48 GiB of graphics memory is recommended. See [docs/AI_REFERENCE.md](docs/AI_REFERENCE.md)
 for product details and [docs/AI_SETUP.md](docs/AI_SETUP.md) for setup from this fork.
 
-The default context is 262,144 tokens with Q8 KV and fused GPU attention.
-The N-gram table uses direct SSD reads. DFlash2 Q4_0 is the supported drafter.
+Qwen3.8 defaults to 262,144 context tokens with DFlash2 Q4_0. Qwen4 defaults
+to 1,048,576 with DFlash2 BF16 and a single request slot. Both use Q8 KV,
+fused GPU attention and direct SSD reads of the N-gram table.
 Keep model numerical work on the GPU. Do not add a fallback that computes it on
 the CPU. Tokenization, file reads, GPU scheduling, and API handling are host work.
 
 The desktop app lives in `app/desktop` and `app/host`. The Terminal and Control
-live in `terminal`. The HIP engine lives in `engine`. Source setup starts at
+live in `terminal`. The default HIP engine lives in `engine`. Its source setup starts at
 `START-HERE.bat` or `setup.sh` and requires an engine from this fork. Use
 `python terminal/strata.py launch --plan` to view the chosen settings before
 downloading models. The default local API listens on `127.0.0.1`.
@@ -23,18 +25,22 @@ downloading models. The default local API listens on `127.0.0.1`.
 
 1. Work in a shell on the user's target Ryzen PC. Clone this repository if it is
    missing. Reuse an existing checkout of `hanchangha1127/RYZENStrata`.
-2. Run `py -3 tools/agent_setup.py --plan` on Windows or
+2. If the user names Qwen4-35B-A3B, run
+   `py -3 tools/agent_setup.py --model qwen4-35b-a3b --plan` on Windows.
+   Pass `--data-dir` with the folder containing the original GGUFs if the user
+   already has them. For 256K, append `--context 262144`. For the default
+   Qwen3.8 model, run `py -3 tools/agent_setup.py --plan` on Windows or
    `python3 tools/agent_setup.py --plan` on native x86-64 Linux. Check the
-   installed memory and SSD result. Pass `--data-dir` to select a local SSD if
-   the default directory is unsuitable.
-3. Run the same command without `--plan`. Windows setup downloads the pinned
-   release engine or reuses a compatible local engine. Linux setup builds the
-   HIP engine. Setup reads the routed experts from the original Q2_0 GGUF,
-   prepares the DFlash2 Q4_0 drafter and starts the local server.
+   installed memory and SSD result before proceeding.
+3. Run the selected command without `--plan`, keeping the model, data
+   directory and context options. It prepares the selected engine, target and
+   drafter and starts the local server. The Qwen4 installer downloads missing
+   GGUFs and uses the pinned Windows HIP package.
    See [docs/AI_SETUP.md](docs/AI_SETUP.md).
 4. Wait for `RYZENStrata answered at http://127.0.0.1:8080/v1` or the selected
-   `--port`. Report the verified local address and any failure that prevented
-   the test chat request from completing.
+   `--port`. If the requested Qwen4 model and context are already serving an
+   active request, setup reports that status and leaves the request slot free
+   of test traffic. Report the verified local address and how it was checked.
 
 ## Working on the code
 

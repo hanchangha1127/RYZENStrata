@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import venv
 import zipfile
@@ -25,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TERMINAL = ROOT / "terminal"
 WINDOWS = sys.platform == "win32"
 MODEL = "qwen3.8-flash-next-q2_0"
+QWEN4_PROFILE = "qwen4-35b-a3b"
+QWEN4_MODEL = "qwen4-35b-a3b-ud-q4_k_m"
+QWEN4_CONTEXTS = {262144: "256k", 1048576: "1m"}
 _WINDOWS_ENGINE_TAG = "ryzen-v0.3.0"
 _WINDOWS_ENGINE_ASSET = "strata-windows-x64-hip.zip"
 _WINDOWS_ENGINE_SHA256 = "a68c818f9fc7c1adb63a5e2d8b300f5e3ca2bd8647ed74c68d945493650e7658"
@@ -280,10 +284,12 @@ def is_ssd(folder: Path) -> bool:
         return False
 
 
-def verify_api(port: int) -> None:
+def verify_api(port: int, model: str = MODEL) -> None:
     base = f"http://127.0.0.1:{port}"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    message = {"model": MODEL, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 8}
+    message = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 8}
+    if model == QWEN4_MODEL:
+        message["reasoning_effort"] = "none"
     request = urllib.request.Request(
         base + "/v1/chat/completions",
         json.dumps(message).encode("utf-8"),
@@ -294,9 +300,56 @@ def verify_api(port: int) -> None:
             answer = json.load(response)
         if not answer.get("choices"):
             raise ValueError("empty completion response")
+        if model == QWEN4_MODEL and not answer["choices"][0].get("message", {}).get("content"):
+            raise ValueError("Qwen4 returned an empty chat message")
     except (OSError, ValueError) as error:
         raise SystemExit(f"The local chat API check failed at {base}: {error}") from None
     print(f"RYZENStrata answered at {base}/v1")
+
+
+def qwen4_loaded(client, base: str, context: int) -> bool:
+    try:
+        with client.open(base + "/v1/models", timeout=2) as response:
+            models = json.load(response).get("data", [])
+        return any(item.get("id") == QWEN4_MODEL and item.get("context_length") == context
+                   and item.get("status", {}).get("value") == "loaded" for item in models)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def start_qwen4(data_dir: Path, port: int, context: int) -> None:
+    base = f"http://127.0.0.1:{port}"
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    if qwen4_loaded(client, base, context):
+        # Enqueuing a probe on a busy single-slot server can wait behind hours of generation.
+        with client.open(base + "/status", timeout=5) as response:
+            busy = json.load(response).get("busy")
+        if busy:
+            print(f"RYZENStrata is serving an active Qwen4 request at {base}/v1 ({context} context tokens).")
+            return
+        verify_api(port, QWEN4_MODEL)
+        return
+    runtime = data_dir / "strata-native"
+    logs = runtime / "logs"
+    logs.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=logs, prefix="setup-", suffix=".log", delete=False) as log:
+        print(f"Starting {QWEN4_MODEL} on port {port}. Launcher log: {log.name}", flush=True)
+        proc = subprocess.Popen(
+            [sys.executable, "-u", str(runtime / "start.py"), "--port", str(port), "--context", QWEN4_CONTEXTS[context]],
+            cwd=data_dir, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONUTF8": "1"}, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    while True:
+        # The packaged launcher also exits successfully when the matching server is already running.
+        status = proc.poll()
+        if status not in (0, None):
+            raise SystemExit(f"Qwen4 launcher exited with status {status}. See {log.name}")
+        if qwen4_loaded(client, base, context):
+            break
+        if status == 0:
+            raise SystemExit(f"The Qwen4 launcher exited without serving the requested model and context. See {log.name}")
+        time.sleep(1)
+    verify_api(port, QWEN4_MODEL)
 
 
 def main() -> None:
@@ -305,6 +358,8 @@ def main() -> None:
     from strata_control.discovery import default_data_dir
 
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=(MODEL, QWEN4_PROFILE), type=str.lower, default=MODEL,
+                        help="model profile (default: %(default)s)")
     parser.add_argument("--plan", action="store_true", help="check hardware and print the launch plan without setup")
     parser.add_argument("--build-engine", action="store_true", help="build the Windows HIP engine from source")
     parser.add_argument("--data-dir", type=Path, help="model directory on an SSD")
@@ -312,18 +367,43 @@ def main() -> None:
     parser.add_argument("--parallel", type=int, choices=ryzen_policy.PARALLEL_CHOICES,
                         help="manual concurrent GPU requests (default: 1)")
     parser.add_argument("--context", type=int,
-                        help="maximum context tokens per request (default: 262144)")
+                        help="maximum context tokens per request (default: 262144 for Qwen3.8, 1048576 for Qwen4)")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
-    if args.context is not None and not 1024 <= args.context <= ryzen_policy.DEFAULT_CONTEXT:
-        parser.error(f"--context must be between 1024 and {ryzen_policy.DEFAULT_CONTEXT} tokens")
     if (platform.machine().lower() not in {"amd64", "x86_64"}
             or not (WINDOWS or sys.platform == "linux" and "microsoft" not in platform.release().lower())):
         parser.error("RYZENStrata needs Windows x64 or native x86-64 Linux.")
     if sys.version_info < (3, 10):
         parser.error("Python 3.10 or newer is required.")
 
+    if args.model == QWEN4_PROFILE:
+        if not WINDOWS or sys.maxsize <= 2**32:
+            parser.error("the Qwen4 profile requires 64-bit Python on Windows x64")
+        if args.parallel not in (None, 1) or args.build_engine:
+            parser.error("Qwen4 setup uses the packaged HIP engine with --parallel 1")
+        if args.context is not None and args.context not in QWEN4_CONTEXTS:
+            parser.error("Qwen4 --context must be 262144 or 1048576")
+        import qwen4_setup
+
+        context = args.context or 1048576
+        data_dir = (args.data_dir or default_data_dir() / QWEN4_PROFILE).resolve()
+        if issue := ryzen_policy.host_hardware_problem():
+            raise SystemExit(issue)
+        ssd = is_ssd(data_dir)
+        print(f"Ryzen gfx1151 and 64 GiB installed-memory checks passed. Qwen4 context: {context} tokens.", flush=True)
+        print(f"SSD check: {'SSD' if ssd else 'unverified'} ({data_dir})", flush=True)
+        if args.plan:
+            qwen4_setup.plan(data_dir)
+            return
+        if not ssd:
+            raise SystemExit(f"Could not verify that {data_dir} is on an SSD. Set --data-dir to a local SSD directory.")
+        qwen4_setup.install(data_dir)
+        start_qwen4(data_dir, args.port, context)
+        return
+
+    if args.context is not None and not 1024 <= args.context <= ryzen_policy.DEFAULT_CONTEXT:
+        parser.error(f"--context must be between 1024 and {ryzen_policy.DEFAULT_CONTEXT} tokens")
     if args.build_engine and (not WINDOWS or os.environ.get("STRATA_RYZEN_ENGINE_DIR")):
         parser.error("--build-engine is a Windows option and requires STRATA_RYZEN_ENGINE_DIR to be unset.")
 

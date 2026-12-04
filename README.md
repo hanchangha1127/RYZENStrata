@@ -1,21 +1,20 @@
 # RYZENStrata
 
-RYZENStrata is a text inference fork of [Strata](https://github.com/Niko1221/Strata) for AMD Ryzen AI Max+ 395 and 495 systems. It runs one main model, [ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO Q2_0](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF).
-
-A separate Windows package runs Qwen4-35B-A3B UD-Q4_K_M with DFlash2 at native 1M context. [Qwen4 setup](profiles/qwen4-35b/README.md)
+RYZENStrata is a GPU text inference fork of Strata for AMD Ryzen AI Max+ 395 and 495 systems. It serves Qwen3.8-Flash-Next GSQ-RCO Q2_0 by default. On Windows, you can also select Qwen4-35B-A3B UD-Q4_K_M with a BF16 DFlash2 drafter and native 1,048,576-token context. [Upstream Strata](https://github.com/Niko1221/Strata) · [Qwen4 profile](profiles/qwen4-35b/README.md)
 
 ## Set up with an AI agent
 
 Give this repository URL to an AI agent with shell access on the machine that will run the model. The setup steps are in [AGENTS.md](AGENTS.md). One command checks the PC and SSD, prepares the HIP engine, downloads the pinned model and drafter, starts the local server, and sends a test chat request.
 
-| System | Command from this checkout |
-| --- | --- |
-| Windows x64 | `py -3 tools/agent_setup.py` |
-| Native x86-64 Linux | `python3 tools/agent_setup.py` |
+| Model | System | Command from this checkout |
+| --- | --- | --- |
+| Qwen4-35B-A3B | Windows x64 | `py -3 tools/agent_setup.py --model qwen4-35b-a3b` |
+| Qwen3.8-Flash-Next (default) | Windows x64 | `py -3 tools/agent_setup.py` |
+| Qwen3.8-Flash-Next (default) | Native x86-64 Linux | `python3 tools/agent_setup.py` |
 
 Append `--plan` to check the hardware, SSD, and planned downloads without installing anything. On Windows, setup can use the checksum-verified release engine without a compiler. The [setup guide](docs/AI_SETUP.md) lists prerequisites and shows how to use a different SSD.
 
-## Hardware and defaults
+## Qwen3.8 hardware and defaults
 
 | Setting | RYZENStrata |
 | --- | --- |
@@ -39,7 +38,7 @@ The Windows release and the measured before-and-after results are available here
 
 ## Run from source
 
-On Windows, append `--build-engine` to build the HIP engine from this checkout. Linux setup builds the engine locally. The [setup guide](docs/AI_SETUP.md) covers the native Windows and Linux entry points, model storage, and launch checks. The [technical reference](docs/AI_REFERENCE.md) lists the runtime settings and local API addresses.
+For Qwen3.8 on Windows, append `--build-engine` to build the HIP engine from this checkout. Linux setup builds the Qwen3.8 engine locally. The Qwen4 profile includes separate rebuild instructions for its Windows HIP engine. [Setup guide](docs/AI_SETUP.md) · [Qwen4 engine source](profiles/qwen4-35b/strata-native/source/README.md) · [Technical reference](docs/AI_REFERENCE.md)
 
 ## License
 

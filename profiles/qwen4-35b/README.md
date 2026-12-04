@@ -2,7 +2,18 @@
 
 The Windows x64 standalone package serves the Unsloth UD-Q4_K_M model with its native 1,048,576-token context on a Radeon gfx1151 GPU. It runs a single request at a time. It uses Q8 KV, fused QSA attention, direct SSD reads of the N-gram table and the Magnitude DFlash2 drafter. The two target shards supply the original expert tensors and N-gram rows.
 
-## Start on Windows
+## Install from the repository on Windows
+
+Install 64-bit Python 3.10 or later and the AMD graphics driver. Run these commands at the root of the RYZENStrata checkout.
+
+```powershell
+py -3 tools/agent_setup.py --model qwen4-35b-a3b --plan
+py -3 tools/agent_setup.py --model qwen4-35b-a3b
+```
+
+Add `--data-dir "D:\Models\Qwen4"` with your local SSD folder to either command. Setup fetches any missing GGUFs and installs the Windows HIP runtime beside the model. It starts the server in the background and verifies a chat request. The default context is 1,048,576 tokens. To install or launch with 256K, pass `--context 262144`.
+
+## Start with the standalone Windows package
 
 1. Put the three model files below together on a local SSD.
 2. Extract the complete `qwen4-strata-windows-x64-gfx1151.zip` beside them. Install 64-bit Python 3.10 or later with the Windows `py` launcher.

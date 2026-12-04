@@ -1,8 +1,14 @@
 # RYZENStrata technical reference
 
-RYZENStrata serves text with [ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO Q2_0](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF). It targets Ryzen AI Max+ 395 and Ryzen AI Max+ PRO 495 systems with an integrated `gfx1151` Radeon GPU and at least 64 GiB of installed memory. A 48 GiB or larger graphics memory budget is recommended. The 395 and 495 use Radeon 8060S and Radeon 8065S graphics respectively. [AMD GPU specifications](https://rocmdocs.amd.com/en/develop/reference/gpu-specs.html)
+RYZENStrata serves text on Ryzen AI Max+ 395 and Ryzen AI Max+ PRO 495 systems with an integrated `gfx1151` Radeon GPU and at least 64 GiB of installed memory. A 48 GiB or larger graphics memory budget is recommended. The 395 and 495 use Radeon 8060S and Radeon 8065S graphics respectively. [AMD GPU specifications](https://rocmdocs.amd.com/en/develop/reference/gpu-specs.html)
 
-## Inference
+## Qwen4-35B-A3B inference
+
+Select `--model qwen4-35b-a3b` during Windows setup. The API model ID is `qwen4-35b-a3b-ud-q4_k_m`. The profile uses the native HIP engine, Unsloth UD-Q4_K_M target and Magnitude BF16 DFlash2 drafter. It supports a single request slot at either 262,144 or 1,048,576 context tokens and defaults to the latter.
+
+The target and drafter run on the GPU with Q8 KV and fused attention. The engine reads routed experts from the original first shard and reads N-gram rows directly from the second shard on SSD. The CPU handles tokenization, disk reads, API requests and GPU scheduling. [Qwen4 profile and engine details](../profiles/qwen4-35b/README.md)
+
+## Qwen3.8-Flash-Next inference (default)
 
 - The 256K default is 262,144 tokens. K and V use the engine's `int8` cache mode by default.
 - The native GPU path uses fused QSA attention with online softmax for prompt processing. Decode uses the GPU's paged attention path.

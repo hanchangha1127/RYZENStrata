@@ -2,7 +2,20 @@
 
 Use a Ryzen AI Max+ 395 or 495 system with 64 GiB or more installed. A 48 GiB or larger graphics memory allocation is recommended. Keep the model data on an SSD connected to the machine that runs Strata.
 
-## Setup command
+## Qwen4-35B-A3B on Windows x64
+
+Install the AMD graphics driver and 64-bit Python 3.10 or later. From the repository root, preview the Qwen4 installation and then run it.
+
+```powershell
+py -3 tools/agent_setup.py --model qwen4-35b-a3b --plan
+py -3 tools/agent_setup.py --model qwen4-35b-a3b
+```
+
+If you already have the GGUFs, add `--data-dir "D:\Models\Qwen4"` to both commands, using the SSD folder that contains your files. Setup reuses matching files and downloads missing ones. The two Unsloth UD-Q4_K_M shards and the Magnitude DFlash2 BF16 drafter total 35.97 GB. Allow additional space for the Windows HIP package and prepared assets.
+
+Qwen4 serves one request at a time with a native 1,048,576-token context window. Use `--context 262144` for 256K or `--context 1048576` for 1M. Setup starts the server in the background and checks a chat completion at `http://127.0.0.1:8080/v1`. If the matching server is already processing a request, setup verifies the loaded model, context and active status. The model directory contains `Start-Qwen4-Strata.bat` and `Stop-Qwen4-Strata.bat` for subsequent starts and stops. [Qwen4 profile and model filenames](../profiles/qwen4-35b/README.md)
+
+## Qwen3.8-Flash-Next setup (default)
 
 Clone `hanchangha1127/RYZENStrata` and run the command for your system from the repository root:
 
@@ -21,7 +34,7 @@ The launch defaults to 262,144 context tokens and Q8 KV. The engine uses direct 
 
 The [technical reference](AI_REFERENCE.md) lists the expected runtime settings and API endpoints.
 
-## Set the number of concurrent requests
+## Set the number of concurrent Qwen3.8 requests
 
 The default is one request. With DFlash2 enabled, choose `--parallel 2`, `4`, `8` or `16` at startup. Each slot gets the requested context length. The GPU shares the model weights and needs additional memory for each slot's KV cache, verification state and drafter buffers. Parallel mode keeps each active conversation's state on the GPU and disables optional host snapshots of earlier prompts. If the requested slots and all routed experts cannot fit, choose fewer slots or a shorter context.
 
