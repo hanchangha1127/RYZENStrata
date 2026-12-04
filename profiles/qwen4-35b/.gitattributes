@@ -1,0 +1,2 @@
+# The source overlay is distributed with a pinned SHA-256.
+strata-native/source/*.patch -text -whitespace

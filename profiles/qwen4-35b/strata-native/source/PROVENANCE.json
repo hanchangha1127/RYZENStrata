@@ -1,0 +1,29 @@
+{
+  "base": {
+    "repository": "https://github.com/hanchangha1127/RYZENStrata",
+    "commit": "0c79c1f27e5b79e79ea28a79fe6455a6d096ca89"
+  },
+  "upstream_patches": [
+    {
+      "pr": "https://github.com/Niko1221/Strata/pull/7774",
+      "commit": "ac85058cad203cbd5aa2ea726fe2156a162eb0ef"
+    },
+    {
+      "pr": "https://github.com/Niko1221/Strata/pull/7797",
+      "commit": "e57ee194eebfdb82f2ef917ad446f3562b96de7b"
+    },
+    {
+      "pr": "https://github.com/Niko1221/Strata/pull/7810",
+      "commit": "720a65e9d7b4fba3b5c2a4201cb32ae01cee0221"
+    }
+  ],
+  "patch_sha256": "34c7d29a3382de400e8a4a6459c8160eda0e4d1f52836b25eb2dcc011664c5cd",
+  "engine_sha256": "49c6cdca826efbead28ba35539f10f4797a2640f2aa800c2c4d6464b77dbb2f7",
+  "geometry": "q4_lite",
+  "hip_arch": "gfx1151",
+  "target_quant": "UD-Q4_K_M",
+  "draft_source": "BF16 GGUF",
+  "draft_runtime": "BF16 matrix and selector storage identical to source, FP32 norms and convolution bases; HIP BF16-weight GEMM with Q8 activations and FP32 accumulation",
+  "runtime_version": "0.1.67",
+  "draft_pack_sha256": "ed4d152412edb98e941b44823fa158dd470c609300cbf05eb722e4eedecd3c01"
+}

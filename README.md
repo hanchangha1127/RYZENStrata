@@ -2,6 +2,8 @@
 
 RYZENStrata is a text inference fork of [Strata](https://github.com/Niko1221/Strata) for AMD Ryzen AI Max+ 395 and 495 systems. It runs one main model, [ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO Q2_0](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF).
 
+A separate Windows package runs Qwen4-35B-A3B UD-Q4_K_M with DFlash2 at native 1M context. [Qwen4 setup](profiles/qwen4-35b/README.md)
+
 ## Set up with an AI agent
 
 Give this repository URL to an AI agent with shell access on the machine that will run the model. The setup steps are in [AGENTS.md](AGENTS.md). One command checks the PC and SSD, prepares the HIP engine, downloads the pinned model and drafter, starts the local server, and sends a test chat request.
