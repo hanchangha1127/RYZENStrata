@@ -169,3 +169,62 @@ def test_wrong_context_cannot_satisfy_launch_check(launcher, tmp_path):
         setup.start_qwen4(tmp_path, 9123, 1048576)
 
     assert [call.args[0] for call in client.open.call_args_list] == ["http://127.0.0.1:9123/v1/models"] * 2
+
+
+def test_mix33_plan_and_missing_weight_do_not_acquire(profile, monkeypatch, tmp_path, capsys):
+    import agent_setup
+    from strata_control import ryzen_policy
+
+    models = tmp_path / "mix33"
+    monkeypatch.setattr(agent_setup, "WINDOWS", True)
+    monkeypatch.setattr(agent_setup.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(ryzen_policy, "host_hardware_problem", lambda: None)
+    monkeypatch.setattr(agent_setup, "is_ssd", lambda _: True)
+    monkeypatch.setattr(profile.transfer, "download", lambda *a, **kw: pytest.fail("unexpected download"))
+    argv = ["agent_setup.py", "--model", agent_setup.MIX33_MODEL, "--data-dir", str(models)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--plan"])
+    agent_setup.main()
+    plan = capsys.readouterr().out
+    assert "1048576" in plan and "embedded MTP" in plan
+    assert profile.MIX33_GGUF.name in plan and profile.MIX33_PACKAGE.name in plan
+    assert "DFlash2" not in plan and not models.exists()
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match=profile.MIX33_PUBLISHER):
+        agent_setup.main()
+    assert not models.exists()
+
+
+def test_mix33_verifies_supplied_gguf_before_runtime_and_preserves_logs(profile, local_release, tmp_path, monkeypatch):
+    models = tmp_path / "mix33"
+    logs = models / "strata-native" / "logs"
+    logs.mkdir(parents=True)
+    log = logs / "server.log"
+    log.write_bytes(b"user history")
+    monkeypatch.setattr(profile, "MIX33_PACKAGE", profile.PACKAGE)
+    monkeypatch.setattr(profile, "MIX33_GGUF", profile.MODELS[0])
+    local_model = models / local_release.name
+    local_model.write_bytes(b"x" * profile.MIX33_GGUF.size)
+    with pytest.raises(SystemExit, match="SHA-256"):
+        profile.install(models, mix33=True)
+    assert not (models / "strata-native" / "start.py").exists()
+    assert not (models / profile.CACHE / profile.MIX33_PACKAGE.name).exists()
+
+    local_model.write_bytes(local_release.read_bytes())
+    local_release.unlink()  # The installer must complete with only the user-supplied weights available.
+    profile.install(models, mix33=True)
+    profile.install(models, mix33=True)
+    assert (models / "strata-native" / "start.py").read_bytes() == b"release launcher"
+    assert log.read_bytes() == b"user history"
+
+
+def test_mix33_chat_check_requires_selected_model_and_context(launcher, tmp_path):
+    setup, client, spawn, replies = launcher
+    wrong_model = model_listing(1048576)
+    wanted = model_listing(1048576)
+    wanted["data"][0]["id"] = setup.MIX33_MODEL
+    replies(wrong_model, wanted, {"choices": [{"message": {"content": "OK"}}]})
+    spawn.return_value.poll.return_value = None
+    setup.start_qwen4(tmp_path, 9123, 1048576, setup.MIX33_MODEL)
+    spawn.assert_called_once()
+    body = json.loads(client.open.call_args_list[-1].args[0].data)
+    assert body["model"] == setup.MIX33_MODEL and body["reasoning_effort"] == "none"

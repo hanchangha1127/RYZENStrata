@@ -1,13 +1,14 @@
 # RYZENStrata
 
-RYZENStrata is a GPU text inference fork of Strata for AMD Ryzen AI Max+ 395 and 495 systems. It serves Qwen3.8-Flash-Next GSQ-RCO Q2_0 by default. On Windows, you can also select Qwen4-35B-A3B UD-Q4_K_M with a BF16 DFlash2 drafter and native 1,048,576-token context. [Upstream Strata](https://github.com/Niko1221/Strata) · [Qwen4 profile](profiles/qwen4-35b/README.md)
+RYZENStrata is a GPU text inference fork of Strata for AMD Ryzen AI Max+ 395 and 495 systems. It serves Qwen3.8-Flash-Next GSQ-RCO Q2_0 by default. Windows also supports two Qwen4-35B-A3B profiles with native 1,048,576-token context. Unsloth UD-Q4_K_M uses a BF16 DFlash2 drafter. OrcaRouter abliterated Mix-33G uses the MTP block in the user's GGUF. [Upstream Strata](https://github.com/Niko1221/Strata) · [Qwen4 UD-Q4_K_M](profiles/qwen4-35b/README.md) · [Qwen4 abliterated Mix-33G](profiles/qwen4-abliterated/README.md)
 
 ## Set up with an AI agent
 
-Give this repository URL to an AI agent with shell access on the machine that will run the model. The setup steps are in [AGENTS.md](AGENTS.md). One command checks the PC and SSD, prepares the HIP engine, downloads the pinned model and drafter, starts the local server, and sends a test chat request.
+Give this repository URL and the model name to an AI agent with shell access on the target PC. For OrcaRouter Mix-33G, also give it the local SSD folder containing the GGUF from the model publisher. Setup checks the PC and SSD, prepares the model and HIP engine, and checks the local API. [Agent setup instructions](AGENTS.md)
 
 | Model | System | Command from this checkout |
 | --- | --- | --- |
+| Qwen4-35B-A3B abliterated Mix-33G | Windows x64 | `py -3 tools/agent_setup.py --model qwen4-35b-a3b-abliterated-mix-33g --data-dir 'D:\Models\Qwen4-abliterated'` |
 | Qwen4-35B-A3B | Windows x64 | `py -3 tools/agent_setup.py --model qwen4-35b-a3b` |
 | Qwen3.8-Flash-Next (default) | Windows x64 | `py -3 tools/agent_setup.py` |
 | Qwen3.8-Flash-Next (default) | Native x86-64 Linux | `python3 tools/agent_setup.py` |

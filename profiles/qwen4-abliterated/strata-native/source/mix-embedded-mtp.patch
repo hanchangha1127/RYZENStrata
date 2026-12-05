@@ -1,0 +1,257 @@
+--- /dev/null
++++ b/engine/include/strata/core/embedded_mtp.hpp
+@@ -0,0 +1,33 @@
++// Optional Qwen4-35B/Mix-33G embedded MTP index. All offsets are absolute bytes in the target GGUF.
++#pragma once
++#include <array>
++#include <cstdint>
++#include <fstream>
++#include <string>
++
++namespace strata::core {
++struct EmbeddedMtpExperts {
++    static constexpr uint64_t count = 256;
++    static constexpr uint64_t role_bytes = (2048ull * 512 / 256) * 176; // Q5_K
++    static constexpr uint64_t blob_bytes = 3 * role_bytes;
++    static constexpr uint64_t total_bytes = count * blob_bytes;
++    static constexpr const char* names[3] = {
++        "blk.40.ffn_gate_exps.weight", "blk.40.ffn_up_exps.weight", "blk.40.ffn_down_exps.weight"};
++    std::array<uint64_t, 3> offsets{};
++    bool load(std::istream& in) {
++        std::string name;
++        uint64_t ne = 0, width = 0;
++        if (!(in >> name >> ne) || name != "strata-embedded-mtp-v1" || ne != count) return false;
++        for (int role = 0; role < 3; ++role) {
++            if (!(in >> name >> offsets[role] >> width) || name != names[role] || width != role_bytes) return false;
++        }
++        return (in >> std::ws).eof();
++    }
++    static bool indexed_bytes(const std::string& dir, uint64_t& bytes) {
++        std::ifstream file(dir + "/experts.gguf.txt");
++        if (!file || !EmbeddedMtpExperts{}.load(file)) return false;
++        bytes = total_bytes;
++        return true;
++    }
++};
++}  // namespace strata::core
+--- a/engine/src/core/mtp.cpp
++++ b/engine/src/core/mtp.cpp
+@@ -1,5 +1,9 @@
+ // src/core/mtp.cpp - see include/strata/core/mtp.hpp.
+ #include "strata/core/mtp.hpp"
++#include "strata/core/embedded_mtp.hpp"
++#include "strata/artifact/gguf_reader.hpp"
++#include <filesystem>
++#include <memory>
+ #include "strata/core/mtp_head_rule.hpp"
+ #include "strata/core/pin_budget.hpp"
+ #include "strata/core/per_device_flag.hpp"
+@@ -204,12 +208,69 @@
+     return true;
+ }
+ 
++// Read only the directory and eight experts at a time. The GPU receives the same gate/up/down layout
++// as a legacy native experts.bin. No model-sized host buffer or second GGUF is created.
++bool upload_embedded_experts(const EmbeddedMtpExperts& index, const std::string& dir, uint8_t* device,
++                             std::string& err) {
++    std::string filename;
++    std::ifstream marker(dir + "/source.gguf.txt");
++    if (!std::getline(marker, filename) || filename != "Qwen4-35B-A3B-abliterated-Mix-33G.gguf") {
++        err = "mtp: the embedded expert index needs its original Mix-33G GGUF"; return false;
++    }
++    const auto path = std::filesystem::u8path(dir).parent_path().parent_path() / filename;
++    try {
++        strata::GgufFile gguf(path.string());
++        for (int r = 0; r < 3; ++r) {
++            const auto* t = gguf.find(EmbeddedMtpExperts::names[r]);
++            const std::vector<uint64_t> shape = r < 2 ? std::vector<uint64_t>{2048,512,256}
++                                                      : std::vector<uint64_t>{512,2048,256};
++            const auto absolute = index.offsets[r];
++            if (!t || t->type != 13 || t->shape != shape || absolute < gguf.data_start() ||
++                t->offset != absolute - gguf.data_start() || absolute > gguf.file_size() ||
++                EmbeddedMtpExperts::count * EmbeddedMtpExperts::role_bytes > gguf.file_size() - absolute) {
++                err = std::string("mtp: embedded expert index mismatch: ") + EmbeddedMtpExperts::names[r]; return false;
++            }
++        }
++    } catch (const std::exception& e) {
++        err = std::string("mtp: invalid embedded expert GGUF: ") + e.what(); return false;
++    }
++#ifdef _WIN32
++    FILE* raw = _wfopen(path.c_str(), L"rb");
++#else
++    FILE* raw = std::fopen(path.c_str(), "rb");
++#endif
++    if (!raw) { err = "mtp: cannot reopen the indexed GGUF"; return false; }
++    std::unique_ptr<FILE, decltype(&std::fclose)> file(raw, &std::fclose);
++    constexpr size_t group = 8;
++    constexpr size_t role = EmbeddedMtpExperts::role_bytes, blob = EmbeddedMtpExperts::blob_bytes;
++    static_assert(EmbeddedMtpExperts::count % group == 0);
++    std::vector<uint8_t> stage(group * blob);
++    for (size_t first = 0; first < EmbeddedMtpExperts::count; first += group) {
++        for (size_t r = 0; r < 3; ++r) {
++            if (STRATA_FILE_SEEK64(raw, index.offsets[r] + first * role, SEEK_SET) != 0) {
++                err = "mtp: cannot seek to embedded experts"; return false;
++            }
++            for (size_t i = 0; i < group; ++i) {
++                if (std::fread(stage.data() + i * blob + r * role, 1, role, raw) != role) {
++                    err = "mtp: truncated embedded experts"; return false;
++                }
++            }
++        }
++        const auto rc = cudaMemcpy(device + first * blob, stage.data(), stage.size(), cudaMemcpyHostToDevice);
++        if (rc != cudaSuccess) { err = std::string("mtp: embedded expert GPU upload: ") + cudaGetErrorString(rc); return false; }
++    }
++    std::fprintf(stderr, "strata mtp: loaded 256 embedded Q5_K experts from the original GGUF (528 MiB, %.1f MiB staging)\n",
++                 double(stage.size()) / (1 << 20));
++    return true;
++}
++
+ }  // namespace
+ 
+ int64_t MtpDrafter::reserve_mib(const std::string& rt_dir, int64_t base_mib) {
+     if (rt_dir.empty()) return base_mib;
+     uint64_t exp_bytes = 0;
+-    if (!file_size_bytes(rt_dir + "/experts.bin", exp_bytes)) return base_mib;
++    if (!EmbeddedMtpExperts::indexed_bytes(rt_dir, exp_bytes) && !file_size_bytes(rt_dir + "/experts.bin", exp_bytes))
++        return base_mib;
+     const uint64_t s2_bytes = 512ull * strata::kernels::cpu::BLOB;
+     if (exp_bytes <= s2_bytes) return base_mib;
+     const uint64_t extra_mib = ((exp_bytes - s2_bytes) + (1ull << 20) - 1ull) >> 20;
+@@ -455,31 +516,45 @@
+             }
+         }
+         const uint64_t bytes = (uint64_t) g.n_expert * expert_blob_bytes_;
+-        uint64_t actual_bytes = 0;
+-        if (!file_size_bytes(rt_dir + "/experts.bin", actual_bytes)) { err = "mtp: cannot open experts.bin"; return false; }
+-        if (actual_bytes != bytes) {
+-            err = "mtp: experts.bin size mismatch (got " + std::to_string(actual_bytes) + " B, expected " +
+-                  std::to_string(bytes) + " B" + (native_experts_ ? "" : "; missing experts.txt?") + ")";
+-            return false;
+-        }
+-        // Loader fix (0.1.15+loaderfix.2): each 64 MiB read below reached the disk as ~16k 4095-byte reads under
+-        // MSVC's `basic_filebuf::xsgetn`, which is what made 675 MiB of drafter experts take minutes.
+-        FILE* f = std::fopen((rt_dir + "/experts.bin").c_str(), "rb");
+-        if (f == nullptr) { err = "mtp: cannot open experts.bin"; return false; }
+-        struct Closer {
+-            FILE* f;
+-            ~Closer() { if (f != nullptr) std::fclose(f); }
+-        } closer{f};
+-        if (cudaMalloc((void**) &experts_, bytes) != cudaSuccess) { err = "mtp: the 512 experts do not fit in VRAM"; return false; }
++        std::ifstream source_index(rt_dir + "/experts.gguf.txt");
++        if (source_index.is_open()) {
++            EmbeddedMtpExperts index;
++            if (!index.load(source_index) || !native_experts_ || expert_layout_.gu_type != 13 ||
++                expert_layout_.d_type != 13 || g.n_embd != 2048 || g.n_ff != 512 ||
++                g.n_expert != EmbeddedMtpExperts::count || bytes != EmbeddedMtpExperts::total_bytes) {
++                err = "mtp: invalid Mix-33G embedded expert index or pack geometry"; return false;
++            }
++            if (cudaMalloc((void**) &experts_, bytes) != cudaSuccess) {
++                err = "mtp: embedded experts do not fit in GPU memory"; return false;
++            }
++            if (!upload_embedded_experts(index, rt_dir, experts_, err)) return false;
++        } else {
++            uint64_t actual_bytes = 0;
++            if (!file_size_bytes(rt_dir + "/experts.bin", actual_bytes)) { err = "mtp: cannot open experts.bin"; return false; }
++            if (actual_bytes != bytes) {
++                err = "mtp: experts.bin size mismatch (got " + std::to_string(actual_bytes) + " B, expected " +
++                      std::to_string(bytes) + " B" + (native_experts_ ? "" : "; missing experts.txt?") + ")";
++                return false;
++            }
++            // Loader fix (0.1.15+loaderfix.2): each 64 MiB read below reached the disk as ~16k 4095-byte reads under
++            // MSVC's `basic_filebuf::xsgetn`, which is what made 675 MiB of drafter experts take minutes.
++            FILE* f = std::fopen((rt_dir + "/experts.bin").c_str(), "rb");
++            if (f == nullptr) { err = "mtp: cannot open experts.bin"; return false; }
++            struct Closer {
++                FILE* f;
++                ~Closer() { if (f != nullptr) std::fclose(f); }
++            } closer{f};
++            if (cudaMalloc((void**) &experts_, bytes) != cudaSuccess) { err = "mtp: the 512 experts do not fit in VRAM"; return false; }
+ #if !defined(_WIN32)
+-        strata::platform::advise_willneed(fileno(f), 0, bytes);
++            strata::platform::advise_willneed(fileno(f), 0, bytes);
+ #endif
+-        std::vector<uint8_t> chunk(64u << 20);
+-        for (uint64_t off = 0; off < bytes;) {
+-            const uint64_t n = std::min<uint64_t>(chunk.size(), bytes - off);
+-            if (std::fread(chunk.data(), 1, (size_t) n, f) != (size_t) n) { err = "mtp: experts.bin is truncated"; return false; }
+-            cudaMemcpy(experts_ + off, chunk.data(), n, cudaMemcpyHostToDevice);
+-            off += n;
++            std::vector<uint8_t> chunk(64u << 20);
++            for (uint64_t off = 0; off < bytes;) {
++                const uint64_t n = std::min<uint64_t>(chunk.size(), bytes - off);
++                if (std::fread(chunk.data(), 1, (size_t) n, f) != (size_t) n) { err = "mtp: experts.bin is truncated"; return false; }
++                cudaMemcpy(experts_ + off, chunk.data(), n, cudaMemcpyHostToDevice);
++                off += n;
++            }
+         }
+         vram_ += bytes;
+     }
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -1,3 +1,4 @@
++#include "strata/core/embedded_mtp.hpp"
+ #include "strata/core/logit_bias.hpp"
+ #include "strata/core/tap_plan.hpp"
+ // src/program/generate.cpp - P2.S6: `strata generate`.
+@@ -4380,7 +4381,30 @@
+             }
+             std::fprintf(stderr, "RYZENStrata: batch KV stays on the GPU; host prompt checkpoints are disabled\n");
+         }
+-        if (o.draft_auto || o.draft_fallback == "mtp" || (!o.mtp.empty() && o.draft != "dflash2") || o.draft == "mtp") {
++        // This edition accepts the local Qwen4-35B MTP block exported from the target GGUF.
++        // The packer records the source filename after validating its embedded layer geometry.
++        // The RDNA BF16 hyper-connection kernels are specialized for 2560-wide Flash-Next.
++        // Qwen4 is 2048-wide. Let the shape-aware HIP kernels handle its target and embedded drafter.
++        if constexpr (strata::core::kCompiledGeometry.n_embd == 2048) {
++#ifdef _WIN32
++            _putenv_s("STRATA_GR_RDNA", "0");
++#else
++            setenv("STRATA_GR_RDNA", "0", 1);
++#endif
++        }
++        bool embedded_mtp = false;
++        if (strata::core::kCompiledGeometry.n_embd == 2048 && strata::core::kCompiledGeometry.n_expert == 256 &&
++            o.draft == "mtp" && !o.mtp.empty() && o.spec >= 2 && !o.batch && !o.draft_auto && o.draft_fallback != "mtp") {
++            std::ifstream marker(std::filesystem::u8path(o.mtp) / "source.gguf.txt");
++            std::string source_name;
++            std::getline(marker, source_name);
++            std::error_code ec;
++            if (source_name == "Qwen4-35B-A3B-abliterated-Mix-33G.gguf") {
++                const auto source = std::filesystem::u8path(o.mtp).parent_path().parent_path() / source_name;
++                embedded_mtp = std::filesystem::equivalent(source, std::filesystem::u8path(o.native_preset), ec);
++            }
++        }
++        if (!embedded_mtp && (o.draft_auto || o.draft_fallback == "mtp" || (!o.mtp.empty() && o.draft != "dflash2") || o.draft == "mtp")) {
+             std::fprintf(stderr, "RYZENStrata supports Q4_0 DFlash2 or unassisted decoding\n");
+             return 2;
+         }
+@@ -8399,8 +8423,10 @@
+         const bool split_walk_drafter = multi_gpu && !stages.empty() && std::getenv("STRATA_SPILL_OFF") == nullptr;
+         if (!o.mtp.empty() && !use_df2 && (split_walk_drafter || (!multi_gpu && stages.empty())) && std::getenv("STRATA_MTP_KEEP") == nullptr && spill_discrete_gpu()) {
+             std::error_code fec1, fec2;
+-            const uint64_t layer_b = (uint64_t) std::filesystem::file_size(std::filesystem::path(o.mtp) / "dense.bin", fec1) +
+-                                     (uint64_t) std::filesystem::file_size(std::filesystem::path(o.mtp) / "experts.bin", fec2);
++            uint64_t exp_b = 0;
++            if (!strata::core::EmbeddedMtpExperts::indexed_bytes(o.mtp, exp_b))
++                exp_b = (uint64_t) std::filesystem::file_size(std::filesystem::path(o.mtp) / "experts.bin", fec2);
++            const uint64_t layer_b = (uint64_t) std::filesystem::file_size(std::filesystem::path(o.mtp) / "dense.bin", fec1) + exp_b;
+             const strata::core::WeightRef* wo_mtp = wt.find("output.weight");
+             const uint64_t head_b = (!o.native_head_gguf.empty() && wo_mtp != nullptr)
+                                         ? (uint64_t) wo_mtp->ne1 * (uint64_t) (g.n_embd / 256) * 176ull : 0;   // Q5_K: 176 bytes per 256 values
+--- a/engine/src/core/conversation_file.cpp
++++ b/engine/src/core/conversation_file.cpp
+@@ -964,7 +964,13 @@
+     if (pack_dir) {
+         f.push_back({"mtp dense.txt", mtp + "/dense.txt"});
+         if (std::filesystem::is_regular_file(mtp + "/dense.bin", ec)) f.push_back({"mtp dense.bin", mtp + "/dense.bin"});
+-        if (std::filesystem::is_regular_file(mtp + "/experts.bin", ec)) f.push_back({"mtp experts.bin", mtp + "/experts.bin"});
++        if (std::filesystem::is_regular_file(mtp + "/experts.gguf.txt", ec)) {
++            // The target GGUF is already a fingerprint input. Also identify the ranges and the source used for this pack.
++            f.push_back({"mtp experts.gguf.txt", mtp + "/experts.gguf.txt"});
++            f.push_back({"mtp source.gguf.txt", mtp + "/source.gguf.txt"});
++        } else if (std::filesystem::is_regular_file(mtp + "/experts.bin", ec)) {
++            f.push_back({"mtp experts.bin", mtp + "/experts.bin"});
++        }
+         // the pack folder's own subset, when it has one
+         if (draft_vocab.empty() && std::filesystem::is_regular_file(mtp + "/draft_vocab.bin", ec))
+             f.push_back({"mtp draft_vocab.bin", mtp + "/draft_vocab.bin"});

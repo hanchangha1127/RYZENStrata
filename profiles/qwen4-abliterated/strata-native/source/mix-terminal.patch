@@ -1,0 +1,38 @@
+--- a/terminal/strata_control/ryzen_policy.py
++++ b/terminal/strata_control/ryzen_policy.py
+@@ -7,9 +7,9 @@
+ from pathlib import Path
+ 
+ FAMILY = "qwen"
+-MODEL = "UD-Q4_K_M"
+-MODEL_NAME = "qwen4-35b-a3b-ud-q4_k_m"
+-TITLE = "Unsloth Qwen4-35B-A3B UD-Q4_K_M"
++MODEL = "Mix-33G"
++MODEL_NAME = "qwen4-35b-a3b-abliterated-mix-33g"
++TITLE = "OrcaRouter Qwen4-35B-A3B-abliterated Mix-33G"
+ ARCH = "gfx1151"
+ DEFAULT_CONTEXT = 1048576
+ CONTEXTS = (8192, 32768, 65536, 131072, 204800, DEFAULT_CONTEXT)
+@@ -150,8 +150,9 @@
+         return "Run setup again to prepare the native Qwen4-35B-A3B UD-Q4_K_M pack."
+     if cfg.get("vision") or cfg.get("images"):
+         return "This edition serves text only."
+-    if cfg.get("drafting") not in (None, DRAFTER, "off") or "--mtp" in args:
+-        return "This edition supports DFlash2 Q4_0 drafting or drafting off. Run setup again."
++    if (cfg.get("drafting") != "mtp" or cfg.get("parallel") != 1 or values("--draft") != ["mtp"]
++            or len(values("--mtp")) != 1 or "--draft-model" in args or "--draft-fallback" in args):
++        return "This profile requires the GGUF's built-in MTP on a single GPU request slot."
+     if (isinstance(cfg.get("gpu"), list) or cfg.get("split_engine") or cfg.get("split_serve")
+             or cfg.get("split_fallback") or cfg.get("replicas") or cfg.get("gpu_roles")
+             or cfg.get("gpu_none") or "--cpu" in args):
+--- a/terminal/serve/server_parts/engines.py
++++ b/terminal/serve/server_parts/engines.py
+@@ -370,6 +370,8 @@
+     copies the hottest N GiB into RAM (--resident-budget-gib), the resident low-RAM mode the ones the GPU does not hold
+     (--resident-experts), plain --mmap-experts reads them from the model files through the OS file cache (nothing is
+     loaded into RAM up front); otherwise all of them go into RAM."""
++    if "--gpu-experts-only" in args and "--ssd-experts" in args:
++        return "reading routed experts from the original GGUF on SSD into the GPU expert cache."
+     if "--resident-budget-gib" in args:
+         try:
+             n = f"up to {float(args[args.index('--resident-budget-gib') + 1]):g} GiB"

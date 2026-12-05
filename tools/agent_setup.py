@@ -28,6 +28,8 @@ WINDOWS = sys.platform == "win32"
 MODEL = "qwen3.8-flash-next-q2_0"
 QWEN4_PROFILE = "qwen4-35b-a3b"
 QWEN4_MODEL = "qwen4-35b-a3b-ud-q4_k_m"
+MIX33_MODEL = "qwen4-35b-a3b-abliterated-mix-33g"
+QWEN4_MODELS = {QWEN4_PROFILE: QWEN4_MODEL, MIX33_MODEL: MIX33_MODEL}
 QWEN4_CONTEXTS = {262144: "256k", 1048576: "1m"}
 _WINDOWS_ENGINE_TAG = "ryzen-v0.3.0"
 _WINDOWS_ENGINE_ASSET = "strata-windows-x64-hip.zip"
@@ -288,7 +290,7 @@ def verify_api(port: int, model: str = MODEL) -> None:
     base = f"http://127.0.0.1:{port}"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     message = {"model": model, "messages": [{"role": "user", "content": "Reply with OK."}], "max_tokens": 8}
-    if model == QWEN4_MODEL:
+    if model in QWEN4_MODELS.values():
         message["reasoning_effort"] = "none"
     request = urllib.request.Request(
         base + "/v1/chat/completions",
@@ -300,40 +302,40 @@ def verify_api(port: int, model: str = MODEL) -> None:
             answer = json.load(response)
         if not answer.get("choices"):
             raise ValueError("empty completion response")
-        if model == QWEN4_MODEL and not answer["choices"][0].get("message", {}).get("content"):
+        if model in QWEN4_MODELS.values() and not answer["choices"][0].get("message", {}).get("content"):
             raise ValueError("Qwen4 returned an empty chat message")
     except (OSError, ValueError) as error:
         raise SystemExit(f"The local chat API check failed at {base}: {error}") from None
     print(f"RYZENStrata answered at {base}/v1")
 
 
-def qwen4_loaded(client, base: str, context: int) -> bool:
+def qwen4_loaded(client, base: str, context: int, model: str = QWEN4_MODEL) -> bool:
     try:
         with client.open(base + "/v1/models", timeout=2) as response:
             models = json.load(response).get("data", [])
-        return any(item.get("id") == QWEN4_MODEL and item.get("context_length") == context
+        return any(item.get("id") == model and item.get("context_length") == context
                    and item.get("status", {}).get("value") == "loaded" for item in models)
     except (OSError, ValueError, AttributeError):
         return False
 
 
-def start_qwen4(data_dir: Path, port: int, context: int) -> None:
+def start_qwen4(data_dir: Path, port: int, context: int, model: str = QWEN4_MODEL) -> None:
     base = f"http://127.0.0.1:{port}"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    if qwen4_loaded(client, base, context):
+    if qwen4_loaded(client, base, context, model):
         # Enqueuing a probe on a busy single-slot server can wait behind hours of generation.
         with client.open(base + "/status", timeout=5) as response:
             busy = json.load(response).get("busy")
         if busy:
             print(f"RYZENStrata is serving an active Qwen4 request at {base}/v1 ({context} context tokens).")
             return
-        verify_api(port, QWEN4_MODEL)
+        verify_api(port, model)
         return
     runtime = data_dir / "strata-native"
     logs = runtime / "logs"
     logs.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=logs, prefix="setup-", suffix=".log", delete=False) as log:
-        print(f"Starting {QWEN4_MODEL} on port {port}. Launcher log: {log.name}", flush=True)
+        print(f"Starting {model} on port {port}. Launcher log: {log.name}", flush=True)
         proc = subprocess.Popen(
             [sys.executable, "-u", str(runtime / "start.py"), "--port", str(port), "--context", QWEN4_CONTEXTS[context]],
             cwd=data_dir, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -344,12 +346,12 @@ def start_qwen4(data_dir: Path, port: int, context: int) -> None:
         status = proc.poll()
         if status not in (0, None):
             raise SystemExit(f"Qwen4 launcher exited with status {status}. See {log.name}")
-        if qwen4_loaded(client, base, context):
+        if qwen4_loaded(client, base, context, model):
             break
         if status == 0:
             raise SystemExit(f"The Qwen4 launcher exited without serving the requested model and context. See {log.name}")
         time.sleep(1)
-    verify_api(port, QWEN4_MODEL)
+    verify_api(port, model)
 
 
 def main() -> None:
@@ -358,7 +360,7 @@ def main() -> None:
     from strata_control.discovery import default_data_dir
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=(MODEL, QWEN4_PROFILE), type=str.lower, default=MODEL,
+    parser.add_argument("--model", choices=(MODEL, *QWEN4_MODELS), type=str.lower, default=MODEL,
                         help="model profile (default: %(default)s)")
     parser.add_argument("--plan", action="store_true", help="check hardware and print the launch plan without setup")
     parser.add_argument("--build-engine", action="store_true", help="build the Windows HIP engine from source")
@@ -377,7 +379,7 @@ def main() -> None:
     if sys.version_info < (3, 10):
         parser.error("Python 3.10 or newer is required.")
 
-    if args.model == QWEN4_PROFILE:
+    if args.model in QWEN4_MODELS:
         if not WINDOWS or sys.maxsize <= 2**32:
             parser.error("the Qwen4 profile requires 64-bit Python on Windows x64")
         if args.parallel not in (None, 1) or args.build_engine:
@@ -387,19 +389,19 @@ def main() -> None:
         import qwen4_setup
 
         context = args.context or 1048576
-        data_dir = (args.data_dir or default_data_dir() / QWEN4_PROFILE).resolve()
+        data_dir = (args.data_dir or default_data_dir() / args.model).resolve()
         if issue := ryzen_policy.host_hardware_problem():
             raise SystemExit(issue)
         ssd = is_ssd(data_dir)
         print(f"Ryzen gfx1151 and 64 GiB installed-memory checks passed. Qwen4 context: {context} tokens.", flush=True)
         print(f"SSD check: {'SSD' if ssd else 'unverified'} ({data_dir})", flush=True)
         if args.plan:
-            qwen4_setup.plan(data_dir)
+            qwen4_setup.plan(data_dir, mix33=args.model == MIX33_MODEL)
             return
         if not ssd:
             raise SystemExit(f"Could not verify that {data_dir} is on an SSD. Set --data-dir to a local SSD directory.")
-        qwen4_setup.install(data_dir)
-        start_qwen4(data_dir, args.port, context)
+        qwen4_setup.install(data_dir, mix33=args.model == MIX33_MODEL)
+        start_qwen4(data_dir, args.port, context, QWEN4_MODELS[args.model])
         return
 
     if args.context is not None and not 1024 <= args.context <= ryzen_policy.DEFAULT_CONTEXT:

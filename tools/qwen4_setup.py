@@ -1,4 +1,4 @@
-"""Install the pinned Windows Qwen4 profile and its three GGUFs on the model SSD."""
+"""Prepare the selected Windows Qwen4 runtime and its GGUFs on the model SSD."""
 
 from __future__ import annotations
 
@@ -39,14 +39,37 @@ MODELS = (
     Asset(DRAFTER + "Qwen4-35B-A3B-DFlash2-BF16.gguf",
           790364160, "3e70eb0111259b934391ebe70ce2dbb4a9c59426ced9c1a03dd022c5e6f4729f"),
 )
+MIX33_TAG = "qwen4-abliterated-v0.1.0"
+MIX33_PACKAGE = Asset(
+    f"https://github.com/hanchangha1127/RYZENStrata/releases/download/{MIX33_TAG}/qwen4-abliterated-windows-x64-gfx1151.zip",
+    144493825, "8bbd9c2df593c50144e94ffe4ed08063a3855c4c3a3a7fba0d7b196475ce0d7f",
+)
+MIX33_PUBLISHER = "https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF"
+MIX33_GGUF = Asset(
+    MIX33_PUBLISHER + "/blob/main/Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+    33102024960, "3f21677a16d5177a5901701cd7f86680972b84541fdc41d906e1d90dd3538811",
+)
 CACHE = ".qwen4-setup"
 
 
-def plan(data_dir: Path) -> None:
-    print(f"Qwen4 Windows HIP release: {TAG}\nModel and launcher directory: {data_dir}")
-    for asset in (PACKAGE, *MODELS):
+def _mix33_hint(data_dir: Path) -> str:
+    return (f"Place your original {MIX33_GGUF.name} in {data_dir}, or pass its folder with --data-dir. "
+            f"Model access and download: {MIX33_PUBLISHER}")
+
+
+def plan(data_dir: Path, *, mix33: bool = False) -> None:
+    tag, package = (MIX33_TAG, MIX33_PACKAGE) if mix33 else (TAG, PACKAGE)
+    print(f"Qwen4 Windows HIP release: {tag}\nModel and launcher directory: {data_dir}")
+    if mix33:
+        print("Mix-33G: embedded MTP, Q8 KV, GPU flash attention and direct SSD N-gram reads.")
+        if (data_dir / MIX33_GGUF.name).is_file():
+            print(f"  verify local GGUF: {MIX33_GGUF.name} ({MIX33_GGUF.size / 1e9:.2f} GB)")
+        else:
+            print("  " + _mix33_hint(data_dir))
+    downloads = (package,) if mix33 else (package, *MODELS)
+    for asset in downloads:
         paths = [data_dir / asset.name]
-        if asset == PACKAGE:
+        if asset == package:
             paths.append(data_dir / CACHE / asset.name)
         status = "verify existing file" if any(p.is_file() for p in paths) else "download"
         print(f"  {status}: {asset.name} ({asset.size / 1e9:.2f} GB)")
@@ -64,7 +87,8 @@ def _fingerprint(asset: Asset, path: Path) -> list[str | int]:
     return [asset.sha256, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
-def _obtain(asset: Asset, target: Path, cache: Path, *, remember: bool = False) -> None:
+def _obtain(asset: Asset, target: Path, cache: Path, *, remember: bool = False,
+            missing_hint: str = "", selector: str = "qwen4-35b-a3b") -> None:
     """Use the transfer module's verified partials and cache model verification across starts."""
     receipt = _local(cache, asset.sha256 + ".verified.json")
     if target.exists():
@@ -83,8 +107,10 @@ def _obtain(asset: Asset, target: Path, cache: Path, *, remember: bool = False) 
         if _fingerprint(asset, target) != fingerprint:
             raise ValueError(f"File changed during verification: {target}. Retry setup.")
     else:
+        if missing_hint:
+            raise ValueError(missing_hint)
         partial = _local(cache, asset.sha256 + ".part")
-        acquisition.require(asset.name, "py -3 tools/agent_setup.py --model qwen4-35b-a3b")
+        acquisition.require(asset.name, f"py -3 tools/agent_setup.py --model {selector}")
         print(f"Downloading {target.name} ({asset.size / 1e9:.2f} GB)", flush=True)
         transfer.download(asset.url, partial, size=asset.size, sha256=asset.sha256,
                           what=asset.name, say=lambda line: print(line, flush=True))
@@ -96,7 +122,7 @@ def _obtain(asset: Asset, target: Path, cache: Path, *, remember: bool = False) 
         atomic.write_text(receipt, json.dumps(fingerprint))
 
 
-def _install_package(archive: Path, data_dir: Path, cache: Path) -> None:
+def _install_package(archive: Path, data_dir: Path, cache: Path, tag: str = TAG) -> None:
     """Check existing package files before adding missing ones, an atomic rename per new file."""
     missing = []
     with zipfile.ZipFile(archive) as bundle:
@@ -114,7 +140,7 @@ def _install_package(archive: Path, data_dir: Path, cache: Path) -> None:
                     if all(chunk == existing.read(len(chunk))
                            for chunk in iter(lambda: source.read(1 << 20), b"")):
                         continue
-            raise ValueError(f"Existing file differs from {TAG}: {path}. Move it aside before retrying.")
+            raise ValueError(f"Existing file differs from {tag}: {path}. Move it aside before retrying.")
         if not missing:
             return
         with tempfile.TemporaryDirectory(dir=cache) as stage:
@@ -126,19 +152,28 @@ def _install_package(archive: Path, data_dir: Path, cache: Path) -> None:
                 temp.rename(path)
 
 
-def install(data_dir: Path) -> None:
+def install(data_dir: Path, *, mix33: bool = False) -> None:
     data_dir = data_dir.resolve()
+    tag, package = (MIX33_TAG, MIX33_PACKAGE) if mix33 else (TAG, PACKAGE)
     try:
+        if mix33 and not _local(data_dir, MIX33_GGUF.name).is_file():
+            raise ValueError(_mix33_hint(data_dir))
         cache = _local(data_dir, CACHE)
         cache.mkdir(parents=True, exist_ok=True)
         with _local(cache, "setup.lock").open("a+b") as lock:
             if not winproc.try_lock(lock.fileno(), exclusive=True):
                 raise SystemExit(f"Another Qwen4 setup is running for {data_dir}.")
-            archive = _local(data_dir, PACKAGE.name)
+            if mix33:
+                _obtain(MIX33_GGUF, _local(data_dir, MIX33_GGUF.name), cache, remember=True,
+                        missing_hint=_mix33_hint(data_dir))
+            archive = _local(data_dir, package.name)
             if not archive.is_file():
-                archive = _local(cache, PACKAGE.name)
-            _obtain(PACKAGE, archive, cache)
-            _install_package(archive, data_dir, cache)
+                archive = _local(cache, package.name)
+            selector = "qwen4-35b-a3b-abliterated-mix-33g" if mix33 else "qwen4-35b-a3b"
+            _obtain(package, archive, cache, selector=selector)
+            _install_package(archive, data_dir, cache, tag)
+            if mix33:
+                return
             for asset in MODELS:
                 _obtain(asset, _local(data_dir, asset.name), cache, remember=True)
     except (OSError, ValueError, acquisition.AcquisitionRefused, transfer.TransferError, zipfile.BadZipFile) as error:

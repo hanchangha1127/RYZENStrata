@@ -4,6 +4,19 @@ Use a Ryzen AI Max+ 395 or 495 system with 64 GiB or more installed. A 48 GiB or
 
 ## Qwen4-35B-A3B on Windows x64
 
+### OrcaRouter abliterated Mix-33G
+
+Obtain `Qwen4-35B-A3B-abliterated-Mix-33G.gguf` from the gated model repository and put it on a local SSD. Install the AMD graphics driver and 64-bit Python 3.10 or later. From the RYZENStrata checkout, use the directory containing your GGUF in both commands. [Model publisher](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF)
+
+```powershell
+py -3 tools/agent_setup.py --model qwen4-35b-a3b-abliterated-mix-33g --data-dir 'D:\Models\Qwen4-abliterated' --plan
+py -3 tools/agent_setup.py --model qwen4-35b-a3b-abliterated-mix-33g --data-dir 'D:\Models\Qwen4-abliterated'
+```
+
+The profile runs one request at a time at 1,048,576 context tokens with Q8 KV, fused GPU attention and direct SSD reads of the N-gram table. The only drafter is the GGUF's own MTP layer. The default API model ID is `qwen4-35b-a3b-abliterated-mix-33g`. [Mix-33G setup and verification](../profiles/qwen4-abliterated/README.md)
+
+### Unsloth UD-Q4_K_M with DFlash2
+
 Install the AMD graphics driver and 64-bit Python 3.10 or later. From the repository root, preview the Qwen4 installation and then run it.
 
 ```powershell
