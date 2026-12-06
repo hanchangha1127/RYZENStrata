@@ -5,7 +5,7 @@ This Windows x64 profile serves the Mix-33G GGUF on the integrated Radeon `gfx11
 ## Install from the checkout
 
 1. Use a machine with at least 64 GiB of installed memory, an AMD graphics driver, and 64-bit Python 3.10 or later with the Windows `py` launcher. At least 48 GiB of GPU-accessible memory is recommended.
-2. Use your access to the gated OrcaRouter repository to obtain `Qwen4-35B-A3B-abliterated-Mix-33G.gguf`. Put this single 33,102,024,960-byte file on a local SSD and allow room for the prepared runtime files. The RYZENStrata release distributes the runtime. The model weights come from their publisher. [Model repository](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) · [Windows runtime release](https://github.com/hanchangha1127/RYZENStrata/releases/tag/qwen4-abliterated-v0.1.0)
+2. Use your access to the gated OrcaRouter repository to obtain `Qwen4-35B-A3B-abliterated-Mix-33G.gguf`. Put this single 33,102,024,960-byte file on a local SSD and allow room for the prepared runtime files. The RYZENStrata release distributes the runtime. The model weights come from their publisher. [Model repository](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) · [Windows runtime release](https://github.com/hanchangha1127/RYZENStrata/releases/tag/qwen4-abliterated-v0.1.1)
 3. From the RYZENStrata checkout, replace the example directory below with the directory containing your GGUF. Preview the settings, then run setup.
 
 ```powershell
@@ -13,7 +13,9 @@ py -3 tools/agent_setup.py --model qwen4-35b-a3b-abliterated-mix-33g --data-dir 
 py -3 tools/agent_setup.py --model qwen4-35b-a3b-abliterated-mix-33g --data-dir 'D:\Models\Qwen4-abliterated'
 ```
 
-Keep the GGUF beside the generated `strata-native` directory for subsequent starts. Use `Start-Qwen4-Abliterated.bat` and `Stop-Qwen4-Abliterated.bat` in the model directory. The default local API is `http://127.0.0.1:8080/v1` and the model ID is `qwen4-35b-a3b-abliterated-mix-33g`.
+Keep the GGUF beside the generated `strata-native` directory for subsequent starts. Double-click `Start-Qwen4-Abliterated.bat` in the model directory. The command window closes when the API reports the requested model and context are loaded. The server continues in the background. Double-click `Stop-Qwen4-Abliterated.bat` to stop it. If startup fails, the window stays open with the error.
+
+The default local API is `http://127.0.0.1:8080/v1` and the model ID is `qwen4-35b-a3b-abliterated-mix-33g`.
 
 ## Weight and cache placement
 

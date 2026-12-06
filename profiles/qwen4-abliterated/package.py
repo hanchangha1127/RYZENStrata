@@ -57,6 +57,8 @@ def bundle(base: Path, engine: Path, output: Path) -> None:
                 if not name.endswith(".patch"):
                     data = data.replace(b"\n", b"\r\n")
                 add(name, data)
+            desktop = (PROFILE.parent / "qwen4-35b/strata-native/desktop.py").read_text(encoding="utf-8")
+            add("strata-native/desktop.py", desktop.replace("\n", "\r\n").encode("utf-8"))
             add("strata-native/engine/strata-mix-mtp.exe", engine.read_bytes())
         # The release archive contains only the listed profile and upstream runtime files.
         if output.exists():

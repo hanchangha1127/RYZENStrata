@@ -228,3 +228,41 @@ def test_mix33_chat_check_requires_selected_model_and_context(launcher, tmp_path
     spawn.assert_called_once()
     body = json.loads(client.open.call_args_list[-1].args[0].data)
     assert body["model"] == setup.MIX33_MODEL and body["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("mix33", [False, True], ids=["qwen4", "mix33"])
+def test_upgrades_only_the_published_launcher_and_profile_readme(profile, tmp_path, mix33):
+    folder = tmp_path / "model"
+    folder.mkdir()
+    cache = folder / profile.CACHE
+    cache.mkdir()
+    archive = tmp_path / "updated.zip"
+    name = "Start-Qwen4-Abliterated.bat" if mix33 else "Start-Qwen4-Strata.bat"
+    tag = profile.MIX33_TAG if mix33 else profile.TAG
+    # The v0.1.0 Windows asset used the same exact batch-file bytes for both profiles.
+    old_batch = (
+        '@echo off\r\nsetlocal\r\ncd /d "%~dp0" || exit /b 1\r\nset "PYTHONUTF8=1"\r\n'
+        'py -3 "strata-native\\start.py" %*\r\nset "result=%ERRORLEVEL%"\r\n'
+        'if not "%result%"=="0" pause\r\nexit /b %result%\r\n'
+    ).encode("ascii")
+    (folder / name).write_bytes(old_batch)
+    (folder / "README.md").write_bytes(b"personal notes")
+    (folder / "Qwen4-README.md").write_bytes(b"customized documentation")
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr(name, b"new Start")
+        z.writestr("strata-native/desktop.py", b"desktop helper")
+        z.writestr("README.md", b"new profile documentation")
+
+    with pytest.raises(ValueError, match="Qwen4-README"):
+        profile._install_package(archive, folder, cache, tag)
+    assert (folder / name).read_bytes() == old_batch
+    assert not (folder / "strata-native").exists()
+    assert (folder / "Qwen4-README.md").read_bytes() == b"customized documentation"
+
+    (folder / "Qwen4-README.md").rename(folder / "my-docs.md")
+    profile._install_package(archive, folder, cache, tag)
+    profile._install_package(archive, folder, cache, tag)
+    assert (folder / name).read_bytes() == b"new Start"
+    assert (folder / "strata-native/desktop.py").read_bytes() == b"desktop helper"
+    assert (folder / "README.md").read_bytes() == b"personal notes"
+    assert (folder / "Qwen4-README.md").read_bytes() == b"new profile documentation"

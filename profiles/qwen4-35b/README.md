@@ -16,8 +16,8 @@ Add `--data-dir "D:\Models\Qwen4"` with your local SSD folder to either command.
 ## Start with the standalone Windows package
 
 1. Put the three model files below together on a local SSD.
-2. Extract the complete `qwen4-strata-windows-x64-gfx1151.zip` beside them. Install 64-bit Python 3.10 or later with the Windows `py` launcher.
-3. Double-click `Start-Qwen4-Strata.bat`. The first start installs Python dependencies and checks and prepares the model files. Close with Ctrl+C or double-click `Stop-Qwen4-Strata.bat`.
+2. Extract `qwen4-strata-windows-x64-gfx1151-v0.1.2.zip` beside them. Install 64-bit Python 3.10 or later with the Windows `py` launcher.
+3. Double-click `Start-Qwen4-Strata.bat`. The first start prepares the model and its Python environment. The command window closes when the API reports the requested model and context are loaded. The server continues in the background. Double-click `Stop-Qwen4-Strata.bat` to stop it. If startup fails, the window stays open with the error.
 
 | Local file | Publisher |
 | --- | --- |
@@ -40,4 +40,4 @@ To measure the loaded server, run the existing Strata `standard-v1` workload wit
 .\strata-native\.venv\Scripts\python.exe .\strata-native\terminal\strata.py bench run --suite standard-v1 --url http://127.0.0.1:8080 --out .\qwen4-benchmark
 ```
 
-[Windows release](https://github.com/hanchangha1127/RYZENStrata/releases/tag/qwen4-35b-v0.1.0) · [Source and rebuild instructions](strata-native/source/README.md)
+[Windows release](https://github.com/hanchangha1127/RYZENStrata/releases/tag/qwen4-35b-v0.1.2) · [Source and rebuild instructions](strata-native/source/README.md)

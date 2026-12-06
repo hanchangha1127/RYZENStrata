@@ -22,14 +22,14 @@ class Asset(NamedTuple):
         return self.url.rsplit("/", 1)[1]
 
 
-TAG = "qwen4-35b-v0.1.0"
+TAG = "qwen4-35b-v0.1.2"
 TARGET = ("https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/"
           "85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/")
 DRAFTER = ("https://huggingface.co/magnitudedev/Qwen4-35B-A3B-GGUF/resolve/"
            "8cc98e98b3d032819822cb24e6f1c3053e81af16/")
 PACKAGE = Asset(
-    f"https://github.com/hanchangha1127/RYZENStrata/releases/download/{TAG}/qwen4-strata-windows-x64-gfx1151.zip",
-    146602761, "bdd69ee7e499d60952352fb4f24ce0b90abc8d2631cb0a735eec0073978996af",
+    f"https://github.com/hanchangha1127/RYZENStrata/releases/download/{TAG}/qwen4-strata-windows-x64-gfx1151-v0.1.2.zip",
+    145342890, "a58a2b43a775d45d3f73678f44b903ad04380a0a901e617518dde0c28c480366",
 )
 MODELS = (
     Asset(TARGET + "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
@@ -39,10 +39,10 @@ MODELS = (
     Asset(DRAFTER + "Qwen4-35B-A3B-DFlash2-BF16.gguf",
           790364160, "3e70eb0111259b934391ebe70ce2dbb4a9c59426ced9c1a03dd022c5e6f4729f"),
 )
-MIX33_TAG = "qwen4-abliterated-v0.1.0"
+MIX33_TAG = "qwen4-abliterated-v0.1.1"
 MIX33_PACKAGE = Asset(
-    f"https://github.com/hanchangha1127/RYZENStrata/releases/download/{MIX33_TAG}/qwen4-abliterated-windows-x64-gfx1151.zip",
-    144493825, "8bbd9c2df593c50144e94ffe4ed08063a3855c4c3a3a7fba0d7b196475ce0d7f",
+    f"https://github.com/hanchangha1127/RYZENStrata/releases/download/{MIX33_TAG}/qwen4-abliterated-windows-x64-gfx1151-v0.1.1.zip",
+    144495771, "0d0fd4c57109f7cc024837c98e3bebd4cb96c4ceeef77abed621e16ededf0ef0",
 )
 MIX33_PUBLISHER = "https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF"
 MIX33_GGUF = Asset(
@@ -50,6 +50,17 @@ MIX33_GGUF = Asset(
     33102024960, "3f21677a16d5177a5901701cd7f86680972b84541fdc41d906e1d90dd3538811",
 )
 CACHE = ".qwen4-setup"
+# Only these v0.1.0 package members changed for the desktop launcher update.
+PREVIOUS_PACKAGE_FILES = {
+    TAG: {
+        "Start-Qwen4-Strata.bat": "dbe62cd2a9fb255fc133b6d87fe9282e93bc07ef4887e4be6640cdb4526bace0",
+        "README.md": "9214915304e8a3f7261ed3179f5e24e8c430b0adf6cdd1ce419e96863e99a375",
+    },
+    MIX33_TAG: {
+        "Start-Qwen4-Abliterated.bat": "dbe62cd2a9fb255fc133b6d87fe9282e93bc07ef4887e4be6640cdb4526bace0",
+        "README.md": "6ccbc9ed55005e23e1ae66a7186f941ab16dcf4e0ed1508b6538296257bc3619",
+    },
+}
 
 
 def _mix33_hint(data_dir: Path) -> str:
@@ -123,8 +134,9 @@ def _obtain(asset: Asset, target: Path, cache: Path, *, remember: bool = False,
 
 
 def _install_package(archive: Path, data_dir: Path, cache: Path, tag: str = TAG) -> None:
-    """Check existing package files before adding missing ones, an atomic rename per new file."""
-    missing = []
+    """Preflight every path, then publish each new or verified replacement file atomically."""
+    changes = []
+    previous = PREVIOUS_PACKAGE_FILES.get(tag, {})
     with zipfile.ZipFile(archive) as bundle:
         for member in bundle.infolist():
             if member.is_dir():
@@ -133,23 +145,34 @@ def _install_package(archive: Path, data_dir: Path, cache: Path, tag: str = TAG)
             name = "Qwen4-README.md" if member.filename == "README.md" else member.filename
             path = _local(data_dir, name)
             if not path.exists():
-                missing.append((member, path))
+                changes.append((member, path, None))
                 continue
             if path.is_file() and path.stat().st_size == member.file_size:
                 with bundle.open(member) as source, path.open("rb") as existing:
                     if all(chunk == existing.read(len(chunk))
                            for chunk in iter(lambda: source.read(1 << 20), b"")):
                         continue
+            old_digest = previous.get(member.filename)
+            if old_digest and path.is_file() and transfer.sha256_file(path) == old_digest:
+                changes.append((member, path, old_digest))
+                continue
             raise ValueError(f"Existing file differs from {tag}: {path}. Move it aside before retrying.")
-        if not missing:
+        if not changes:
             return
+        # The Start batch file calls the new desktop helper, so publish it last.
+        changes.sort(key=lambda change: change[1].name.startswith("Start-"))
         with tempfile.TemporaryDirectory(dir=cache) as stage:
             temp = Path(stage) / "member"
-            for member, path in missing:
+            for member, path, old_digest in changes:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.open(member) as source, temp.open("xb") as dest:
                     shutil.copyfileobj(source, dest, length=1 << 20)
-                temp.rename(path)
+                if old_digest is None:
+                    temp.rename(path)
+                elif path.is_file() and transfer.sha256_file(path) == old_digest:
+                    temp.replace(path)
+                else:
+                    raise ValueError(f"File changed while upgrading: {path}. Retry after checking its contents.")
 
 
 def install(data_dir: Path, *, mix33: bool = False) -> None:
