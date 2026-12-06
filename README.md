@@ -1,6 +1,6 @@
 # RYZENStrata
 
-RYZENStrata is a GPU text inference fork of Strata for AMD Ryzen AI Max+ 395 and 495 systems. It serves Qwen3.8-Flash-Next GSQ-RCO Q2_0 by default. Windows also supports two Qwen4-35B-A3B profiles with native 1,048,576-token context. Unsloth UD-Q4_K_M supports BF16 DFlash2 and the original GGUF's embedded MTP (`--drafting mtp`). OrcaRouter abliterated Mix-33G uses the MTP block in the user's GGUF. [Upstream Strata](https://github.com/Niko1221/Strata) · [Qwen4 UD-Q4_K_M](profiles/qwen4-35b/README.md) · [Qwen4 abliterated Mix-33G](profiles/qwen4-abliterated/README.md)
+RYZENStrata is a GPU text inference fork of Strata for AMD Ryzen AI Max+ 395 and 495 systems. It serves Qwen3.8-Flash-Next GSQ-RCO Q2_0 by default. Windows also supports two Qwen4-35B-A3B profiles with native 1,048,576-token context. Unsloth UD-Q4_K_M supports BF16 DFlash2, embedded MTP and GPU DMTP. Select `--drafting dmtp` to combine embedded MTP with the Piggy12 continuation drafter. [DMTP setup](profiles/qwen4-35b/dmtp/README.md) OrcaRouter abliterated Mix-33G uses the MTP block in the user's GGUF. [Upstream Strata](https://github.com/Niko1221/Strata) · [Qwen4 UD-Q4_K_M](profiles/qwen4-35b/README.md) · [Qwen4 abliterated Mix-33G](profiles/qwen4-abliterated/README.md)
 
 ## Set up with an AI agent
 

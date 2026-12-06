@@ -1,0 +1,388 @@
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -1,4 +1,5 @@
+ #include "strata/core/embedded_mtp.hpp"
++#include "strata/program/dmtp_client.hpp"
+ #include "strata/core/logit_bias.hpp"
+ #include "strata/core/tap_plan.hpp"
+ // src/program/generate.cpp - P2.S6: `strata generate`.
+@@ -1377,7 +1378,7 @@
+                  "  --mtp-q4 all|proj|head  opt-in: the draft layer's projections and/or draft head as 4-bit copies\n"
+                  "                       (head/all need the draft head's subset: --mtp-draft-vocab / rt/draft_vocab.bin)\n"
+                  "  --mtp-draft-vocab FILE  opt-in: the draft head's token subset (default <mtp>/draft_vocab.bin)\n"
+-                 "  --draft mtp|dflash2  the draft source (default mtp); dflash2 needs --draft-model PACK (tools/dflash2_pack.py)\n"
++                 "  --draft mtp|dflash2|dmtp  the draft source (default mtp); dflash2 needs --draft-model PACK (tools/dflash2_pack.py)\n"
+                  "                       and loads no MTP layer (--draft-fallback mtp keeps it as the fallback) (opt-in, Flash-Next, CUDA / HIP)\n"
+                  "  --draft-tap output|block-input  which tensor of each target layer PACK reads (default output: the layer's completed output, the\n"
+                  "                       mean of the hc streams, every pinned pack; block-input: the next layer's input after its hyper-connection mix\n"
+@@ -3885,6 +3886,7 @@
+     prime_hw_queues();
+ #endif
+     Options o;
++    bool dmtp_mode = false;
+     bool have_tokens = false;
+     bool have_logits_stride = false;
+     bool ram_keep_by_flag = false;
+@@ -4195,6 +4197,8 @@
+ #endif
+         else if (a == "--draft") {
+             o.draft = next("--draft");
++            dmtp_mode = o.draft == "dmtp";
++            if (dmtp_mode) o.draft = "mtp"; // The embedded layer predicts T1.
+             if (o.draft == "auto") { o.draft = "dflash2"; o.draft_auto = true; }
+             if (o.draft != "dflash2" && o.draft != "mtp") {
+                 std::fprintf(stderr, "strata generate: --draft takes mtp, dflash2 or auto\n");
+@@ -4341,6 +4345,19 @@
+             return 2;
+         }
+         }
++    }
++    const char* dmtp_dir = std::getenv("STRATA_DMTP_SERVE_DIR");
++    if (dmtp_mode != (dmtp_dir && *dmtp_dir)) {
++        std::fprintf(stderr,"strata: --draft dmtp requires a private STRATA_DMTP_SERVE_DIR and GPU worker\n"); return 2;
++    }
++    if (dmtp_mode) {
++        if (!o.serve || !o.gpu_experts_only || o.batch || o.spec != 8 || o.mtp.empty() || !o.draft_model.empty() ||
++            !o.mtp_draft_vocab.empty() || o.draft_auto || o.kv_resident || !o.layer_split.empty()) {
++            std::fprintf(stderr,"strata: DMTP requires single-slot GPU-only serving, embedded MTP, resident KV and --spec 8\n"); return 2;
++        }
++        // Target snapshots lack the external draft KV. Rebuild both from the same prompt on each GEN.
++        o.prompt_cache=0; o.conversation_cache_mib=0; o.conversation_cache_slots=0;
++        o.suffix_draft=0; o.lookup_chain=0; o.spec_min_p=0;
+     }
+     const int requested_ryzen_slots = o.gpu_experts_only ? o.batch : 0;
+     if (o.gpu_experts_only) {
+@@ -13484,6 +13501,10 @@
+             return 1;
+         }
+         strata::core::Verifier ver;
++        strata::program::DmtpClient dmtp;
++        const float* dmtp_prompt_features = nullptr;
++        int64_t dmtp_rows = 0, dmtp_pos = -1;
++        if (dmtp_mode && !dmtp.open(dmtp_dir,err)) {std::fprintf(stderr,"%s\n",err.c_str());return 1;}
+         ver.set_gpu_experts_only(o.gpu_experts_only);
+         strata::core::VerifyHits vh;
+         vh.d_res = thits.d_res;
+@@ -13751,7 +13772,8 @@
+         if (!o.gpu_experts_only && pcie_balance() && n_stages == 1) ver.set_pcie_balance(&drive.d.pcie_model);
+         if (batch_mtp) ver.set_batch_graph_limit(64);   // --batch-mtp only: slot rotation makes many layouts (LRU); 0.1.39 keeps all
+ #if defined(STRATA_HAVE_DFLASH2)
+-        if (use_df2) ver.set_taps(df2.tap_layers(), o.draft_tap_block);
++        if (dmtp_mode) ver.set_taps({0,10,20,30},true);
++        else if (use_df2) ver.set_taps(df2.tap_layers(), o.draft_tap_block);
+         if (batch_df2) ver.set_batch_taps(true);
+ #endif
+         if (!ver.init(wt, g, ss, vh, native_head.loaded() || prefill_head_alias_bound ? &native_head : nullptr,
+@@ -15031,7 +15053,18 @@
+         // runs there, on the Prefill that ran the chunk, instead of the drafter's own per-8-row pass.  The drafts' K/V
+         // come from Q8_1 x Q8_0 MMQ rather than mmvq: drafts may differ, the target's tokens never.
+         static const bool split_mtp_batch = strata::program::draft_kv::split_env_on(std::getenv("STRATA_SPLIT_MTP_BATCH"));
++        if (dmtp_mode) {
++            sp.set_taps({0,10,20,30},0,o.prefill_chunk);
++            sp.on_taps=[&](const float* taps,int64_t rows,int64_t pos,std::string&){
++                dmtp_prompt_features=taps;dmtp_rows=rows;dmtp_pos=pos;return true;
++            };
++        }
+         sp.on_chunk = [&](const float* R_rows, int64_t T, int64_t p0, std::string& e) -> bool {
++            if (dmtp_mode) {
++                if (!dmtp_prompt_features || dmtp_rows!=T || dmtp_pos!=p0) {e="DMTP: incomplete batched prompt taps";return false;}
++                if (!dmtp.prompt_chunk(wt,dmtp_prompt_features,R_rows,p0,T,e))return false;
++                dmtp_prompt_features=nullptr;
++            }
+             // KVA: a chunk the late layers did not compute has no real final rows: its draft cells are neither built
+             // nor read (the floor rises before the cells are built, so they are skipped)
+             if (use_mtp && mtp.cell_floor_enabled() && sp.kva_floor() > mtp.cell_floor()) mtp.set_cell_floor(sp.kva_floor());
+@@ -16671,6 +16704,12 @@
+         std::string active_draft_lang;   // empty selects the original --mtp-draft-vocab subset
+         std::vector<std::string> slot_draft_lang(slot_df2.size());
+ #endif
++        if (dmtp_mode) {
++            if (!use_mtp || !ver.tapping() || !ver.tap_dev() || xcache.slots() != g.n_layers*g.n_expert) {
++                std::fprintf(stderr,"DMTP: embedded MTP, correct taps and complete GPU residency are required\n");return 1;
++            }
++            std::printf("INFO drafting=dmtp dmtp_suffix_capacity=6\n");
++        }
+         std::printf("READY %lld stop hold holdb%s\n", (long long) o.max_context, language_vocab ? " draft_lang=1" : "");
+         std::fflush(stdout);
+         std::string line;
+@@ -16681,7 +16720,8 @@
+         const int S_mtp_narrow = o.draft_auto ? std::min(S_mtp_wide, std::max(2, o.draft_mtp_spec)) : S_mtp_wide;
+         int S_mtp = S_mtp_wide;   // this request's (set when it starts)
+         int S_look = S;   // --draft auto: the widest window a prompt-lookup draft may make for this request (the MTP requests keep the MTP's width, as without DFlash2)
+-        if (use_mtp && S_mtp < S) mtp.set_max_drafts(S_mtp - 1);
++        if (dmtp_mode) mtp.set_max_drafts(1);
++        else if (use_mtp && S_mtp < S) mtp.set_max_drafts(S_mtp - 1);
+         // --pipeline-windows 2 loads the drafter with 8 rows: the serial loop's chain keeps its own length
+         else if (use_mtp && mtp.max_t() > S_mtp) mtp.set_max_drafts(S_mtp - 1);
+         strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+@@ -19587,6 +19627,7 @@
+                              n_checks == 1 ? "" : "s", n_parked, n_parked == 1 ? "" : "s", n_slots,
+                              n_slots == 1 ? "" : "s", n_running, n_running == 1 ? "" : "s");
+             }
++            if (dmtp_mode) dmtp.begin();
+             int64_t resume = 0;
+             bool from_live = false;
+             if (o.prompt_cache > 0 && want_cvec == cvec_cached) {
+@@ -20494,6 +20535,7 @@
+             }
+ #endif
+             const int64_t read_from = reread_to > 0 ? 0 : resume;
++            if (dmtp_mode && read_from != 0) {std::printf("ERR DMTP prompt prefix was not reset\n");return 1;}
+             // STRATA_MTP_ROOM_MIN: opened here, once the reused prefix is known - the threshold counts the tokens this
+             // request reads (an agent turn on a long conversation reads a few hundred and gains nothing from the room).
+             // Before `lend()` below, so a relayout re-carves with the room (its slots are the drafter's own bytes).
+@@ -20773,6 +20815,7 @@
+                     }();
+                     if (logpos != nullptr && !ver.window_logprobs(nxt.data(), T, q, logpos_extra, logpos, e))
+                         return false;
++                    if (dmtp_mode && !dmtp.append(ver.tap_dev(),ver.dmtp_head_mixed(),q,T,e)) return false;
+                     if (!ver.commit(T, e) || (use_mtp && !mtp.prefill(ver.final_R_all(), nxt.data(), T, q, e))) return false;
+ #if defined(STRATA_HAVE_DFLASH2)
+                     if (use_df2) {
+@@ -22059,6 +22102,8 @@
+             strata::spec::PromptLookupSource lookup_src(sfx);
+             static const bool chain_fixed = std::getenv("STRATA_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
+             int64_t draft_offered = 0, draft_accepted = 0;
++            int64_t dmtp_offered=0, dmtp_accepted=0;
++            bool dmtp_has_block=false;
+             // what the session holds once this request is done: the prompt read so far, then every committed token
+             std::vector<int32_t> consumed;
+             consumed.reserve((size_t) (n + max_new + S));
+@@ -23056,7 +23101,7 @@
+                     T = proposal.T; from_sfx = proposal.from_sfx;
+                     if (first_window && merge_T > 0) T = merge_T;   // STRATA_ADMIT_MERGE_FIRST: the prompt's last tokens ride in this window
+                 } else {
+-                    T = strata::spec::choose_window(verify_window_rule(first_window));
++                    T = dmtp_mode ? (dmtp_has_block ? 8 : 1) : strata::spec::choose_window(verify_window_rule(first_window));
+                     if (first_window) T = merge_T > 0 ? merge_T : 1;
+                     // a repeat of earlier context (prompt lookup) where the MTP's own first guess agrees: the policy takes it
+                     // when its expected tokens per ms, from the measured acceptance and window costs, beat the MTP window's
+@@ -23454,6 +23499,10 @@
+                 if (!merged) {   // (a merged window's rows are prompt tokens, not drafts)
+                     draft_offered += T - 1;
+                     draft_accepted += a;
++                    if (dmtp_mode && dmtp_has_block) {
++                        dmtp_offered += std::max(0,T-2);
++                        dmtp_accepted += std::max(0,a-1);
++                    }
+                 }
+                 const bool initial_round = first_window;   // a single-row window: no proposal to learn from
+                 first_window = false;
+@@ -23488,9 +23537,13 @@
+                 }
+ #endif
+                 const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
+-                const bool drafted = !draft_on || eos || produced_n >= cap_now() ||
+-                                     (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : mtp.draft_long(T, outv.data(), p, a, drafts.data(), err, dprob.data(), (float) req_spec_min_p,
+-                                                                               nullptr, gated_proposal ? &generation : nullptr));
++                dmtp_has_block = dmtp_mode && o.max_context-(p+a+1) >= 8;
++                const bool drafted = !draft_on || eos || produced_n >= cap_now() || (dmtp_mode && !dmtp_has_block) ||
++                                     (dmtp_mode ? (mtp.draft_long(T,outv.data(),p,a,drafts.data(),err,nullptr,0) &&
++                                            dmtp.propose(ver.tap_dev(),ver.dmtp_head_mixed(),p,a+1,outv[(size_t)a],drafts[0],
++                                                         mtp.dmtp_head_input(),drafts.data()+1,err))
++                                                : (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : mtp.draft_long(T, outv.data(), p, a, drafts.data(), err, dprob.data(), (float) req_spec_min_p,
++                                                                               nullptr, gated_proposal ? &generation : nullptr)));
+                 {
+                     const Clock::time_point tw3 = Clock::now();
+                     auto msd = [](Clock::time_point a0, Clock::time_point b0) { return std::chrono::duration<double, std::milli>(b0 - a0).count(); };
+@@ -23925,14 +23978,19 @@
+                 std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
+                              (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
+             if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
+-            std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
++            std::string dmtp_stats;
++            if (dmtp_mode) {
++                dmtp_stats=" dmtp_suffix_accepted="+std::to_string(dmtp_accepted)+" dmtp_suffix_offered="+std::to_string(dmtp_offered);
++                std::fprintf(stderr,"strata DMTP:%s\n",dmtp_stats.c_str());
++            }
++            std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s%s chunk=%lld "
+                         "experts_streamed=%lld\n",
+                         (long long) produced_n,
+                         (long long) n, prompt_ms, decode_ms, finish, (long long) draft_accepted, (long long) draft_offered,
+                         (long long) resume, (long long) req_hits, (long long) req_look,
+                         (long long) (src.ram_reads() - ram0), (long long) (src.file_reads() - files0),
+                         (double) (src.file_read_bytes() - file_bytes0) / 1e6, (long long) read_n,
+-                        (long long) req_offload, chain_txt, (long long) req_chunk,
++                        (long long) req_offload, chain_txt, dmtp_stats.c_str(), (long long) req_chunk,
+                         (long long) (sp.chain_experts_streamed() - streamed0));
+             std::fflush(stdout);
+             if (admit_slot >= 0) {   // --batch: BADM <slot> <1 = continues in the batch windows | 0 = done>
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -4365,6 +4365,7 @@
+     std::vector<int> tap_slot;
+     // the taps of the layers THIS stage runs (the whole model without a split), at [row][its taps][n_embd]; on a split the callback of each stage
+     // gets its own share and the engine lands them on the drafter's card
++    const bool dmtp_features = std::getenv("STRATA_DMTP_SERVE_DIR") != nullptr;
+     tap_local_.clear();
+     for (int l : tap_layers_) if (l >= stage_lb_ && (stage_le_ < 0 || l < stage_le_) && l < g.n_layers - 1) tap_local_.push_back(l);
+     if (!tap_local_.empty()) {
+@@ -5167,6 +5168,14 @@
+                              m.mixed_bf_lo);
+                 }
+ 
++#if defined(STRATA_HAVE_DFLASH2)
++                if (dmtp_features && half==0 && l>0 && tap_rows>0 && tap_slot[(size_t)(l-1)]>=0) {
++                    const size_t row=(size_t)N*sizeof(float);
++                    float* dst=tap_dev_+(size_t)tap_slot[(size_t)(l-1)]*N;
++                    if(cudaMemcpy2DAsync(dst,tap_local_.size()*row,m.mixed+tap_t0*N,row,row,tap_rows,
++                                         cudaMemcpyDeviceToDevice,m.cs)!=cudaSuccess){err="DMTP prompt HC tap copy failed";return false;}
++                }
++#endif
+                 if (wd_q8.data) {   // the HC GEMMs that read the scratch are enqueued: the next user waits for them
+                     core::NativeDense::hc_bf16_release(m.cs, 0, 0);
+                     core::NativeDense::hc_bf16_release(m.cs, 1, 0);
+@@ -7723,7 +7732,7 @@
+                 if (steered && !cv_fused)   // --control-vector-scaled
+                     strata::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
+ #if defined(STRATA_HAVE_DFLASH2)
+-                if (half == 1 && tap_rows > 0 && tap_slot[(size_t) l] >= 0)   // DFlash2: this layer's completed output, mean of the streams
++                if (!dmtp_features && half == 1 && tap_rows > 0 && tap_slot[(size_t) l] >= 0)   // DFlash2: this layer's completed output, mean of the streams
+                     strata::kernels::df2_tap_rows(m.R + (size_t) tap_t0 * D, tap_dev_ + (size_t) tap_slot[(size_t) l] * N, (int64_t) tap_local_.size() * N, N,
+                                                   (int) HC, (int) tap_rows, m.cs);
+ #endif
+@@ -8197,6 +8206,7 @@
+     if (embd_rows != nullptr) { why = "an image prompt"; return 0; }
+     // features of run_impl this walk does not carry: KVA's approximate late layers (a prompt that wants them takes the chunk-major path, which has it).
+     // The DFlash2 drafter's prompt taps it carries for one stage and one prompt (DF-08: lm_run taps a layer's completed output when the next layer starts)
++    if (std::getenv("STRATA_DMTP_SERVE_DIR")) { why = "DMTP uses chunk-major target HC features"; return 0; }
+     if (!tap_layers_.empty() && (split || !on_taps || tap_cap_ <= 0)) { why = "the DFlash2 drafter's prompt taps on a layer split"; return 0; }
+     if (kva_config().on) { why = "STRATA_KVA is on"; return 0; }
+     if (stop_at_chunk) { why = "a batch read that yields at chunk boundaries"; return 0; }
+--- a/engine/include/strata/core/verify.hpp
++++ b/engine/include/strata/core/verify.hpp
+@@ -396,6 +396,7 @@
+ 
+     /// Token t's residual after the last layer, (hc, n_embd) on the device, valid until the next `run`.
+     const float* final_R(int t) const;
++    const float* dmtp_head_mixed() const { return head_mixed_; }
+     const float* final_R_all() const { return next_ ? next_->final_R_all() : R_; }
+     /// DFlash2 (before init): keep the tensor of these target layers for every row of each window in a device buffer,
+     /// tap_dev() = [max_t][n_taps][n_embd] floats, valid until the next window.  `block_input`: each id names the block input of the layer
+--- a/engine/include/strata/core/mtp.hpp
++++ b/engine/include/strata/core/mtp.hpp
+@@ -64,6 +64,7 @@
+         rr_res_ = res_row; rr_margin_ = margin; rr_lo_ = lo; rr_hi_ = hi;
+     }
+     /// At most this many drafts per round (below max_t - 1): a window longer than the MTP's comes from elsewhere.
++    const float* dmtp_head_input() const { return sample_; }
+     void set_max_drafts(int k) { max_drafts_ = k; }
+     /// --mtp-hnorm stream (opt-in; before the first draft or prefill): pre_fc_norm_hidden normalizes each
+     /// hyper-connection stream on its own, as llama.cpp's qwen4exp MTP graph does, instead of one RMS over all four.
+--- /dev/null
++++ b/engine/include/strata/program/dmtp_client.hpp
+@@ -0,0 +1,114 @@
++#pragma once
++
++#include "strata/core/weights.hpp"
++#include "strata/kernels/fused_gr.hpp"
++#include <cuda_runtime.h>
++#include <algorithm>
++#include <array>
++#include <chrono>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace strata::program {
++// One exchange outstanding at a time in a run-private directory. Only raw bytes and IDs pass through
++// the host. The persistent gfx1151 worker owns the five layers' draft KV, isolated by request epoch.
++class DmtpClient {
++    static constexpr int N=2048, HC=4, LR=256, kChunk=512;
++    std::filesystem::path dir_;
++    std::vector<float> transfer_;
++    float* scratch_ = nullptr;
++    int64_t epoch_=0, serial_=0, cursor_=0;
++    bool exchange(int rows,int anchor,int t1,int32_t* suffix,std::string& err) {
++        namespace fs=std::filesystem;
++        const auto req=dir_/"request.txt", tmp=dir_/"request.tmp", reply=dir_/"reply.txt";
++        const int64_t serial=++serial_;
++        try {
++            { std::ofstream f(tmp); f<<serial<<" "<<epoch_<<" "<<cursor_+rows<<" "<<anchor<<" "<<t1<<"\n";
++              f.close(); if(!f){err="DMTP: cannot write worker request";return false;} }
++            fs::rename(tmp,req);
++            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(120);
++            while(!fs::exists(reply)){
++                if(fs::exists(dir_/"error.txt") || fs::exists(dir_/"stop") || !fs::exists(dir_/"ready.json")){
++                    err="DMTP: the GPU draft worker stopped";return false;}
++                if(std::chrono::steady_clock::now()>=deadline){err="DMTP: GPU draft worker timeout";return false;}
++                std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            }
++            std::ifstream in(reply);
++            int64_t got=0; if(!(in>>got) || got!=serial){err="DMTP: stale worker result";return false;}
++            if(suffix){
++                for(int i=0;i<6;i++)if(!(in>>suffix[i])||suffix[i]<0||suffix[i]>=248320){err="DMTP: invalid continuation";return false;}
++            } else {std::string ok;if(!(in>>ok)||ok!="OK"){err="DMTP: worker did not commit prefix";return false;}}
++            if(!(in>>std::ws).eof()){err="DMTP: extra reply data";return false;}
++            in.close();fs::remove(reply);
++        }catch(const std::exception& e){err=std::string("DMTP worker: ")+e.what();return false;}
++        cursor_+=rows; return true;
++    }
++    bool stage(const float* taps,const float* head,int rows,std::string& err) {
++        if(rows<=0 || rows>kChunk || !taps || !head){err="DMTP: invalid target feature slice";return false;}
++        transfer_.resize((size_t)rows*5*N);
++        const size_t row=N*sizeof(float);
++        if(cudaMemcpy2DAsync(transfer_.data(),5*row,taps,4*row,4*row,rows,cudaMemcpyDeviceToHost,nullptr)!=cudaSuccess ||
++           cudaMemcpy2DAsync(transfer_.data()+4*N,5*row,head,row,row,rows,cudaMemcpyDeviceToHost,nullptr)!=cudaSuccess || cudaStreamSynchronize(nullptr)!=cudaSuccess){
++            err="DMTP: target GPU feature transfer failed";return false;}
++        std::ofstream file(dir_/"features.f32",std::ios::binary|std::ios::trunc);
++        file.write(reinterpret_cast<const char*>(transfer_.data()),std::streamsize(transfer_.size()*sizeof(float)));
++        file.close();if(!file){err="DMTP: feature staging write failed";return false;}return true;
++    }
++public:
++    ~DmtpClient(){if(scratch_)cudaFree(scratch_);}
++    bool open(const char* path,std::string& err){
++        if(!path||!*path){err="DMTP: missing STRATA_DMTP_SERVE_DIR";return false;}
++        epoch_=serial_=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
++        dir_=std::filesystem::u8path(path);
++        if (std::filesystem::exists(dir_/"request.txt") || std::filesystem::exists(dir_/"reply.txt") ||
++            std::filesystem::exists(dir_/"error.txt")){err="DMTP: unfinished worker exchange, restart this profile";return false;}
++        if(!std::filesystem::is_regular_file(dir_/"ready.json")){err="DMTP: GPU draft worker is not ready";return false;}
++        const size_t floats=kChunk*N+8*(HC*N+HC+LR);
++        if(cudaMalloc(reinterpret_cast<void**>(&scratch_),floats*sizeof(float))!=cudaSuccess){err="DMTP: GPU head-mixer scratch allocation failed";return false;}
++        return true;
++    }
++    void begin(){++epoch_;cursor_=0;}
++    bool append(const float* taps,const float* head,int64_t pos,int rows,std::string& err){
++        if(pos!=cursor_){err="DMTP: target and drafter prompt offsets differ";return false;}
++        return stage(taps,head,rows,err)&&exchange(rows,-1,-1,nullptr,err);
++    }
++    bool propose(const float* taps,const float* head,int64_t pos,int rows,int32_t anchor,int32_t t1,
++                 const float* mtp_hidden,int32_t* suffix,std::string& err){
++        if(pos!=cursor_||!mtp_hidden){err="DMTP: draft/target position or MTP hidden state is invalid";return false;}
++        if(!stage(taps,head,rows,err))return false;
++        std::array<float,N> h;
++        if(cudaMemcpy(h.data(),mtp_hidden,sizeof(h),cudaMemcpyDeviceToHost)!=cudaSuccess){err="DMTP: MTP hidden transfer failed";return false;}
++        std::ofstream f(dir_/"mtp_hidden.f32",std::ios::binary|std::ios::trunc);
++        f.write(reinterpret_cast<const char*>(h.data()),sizeof(h));f.close();
++        if(!f){err="DMTP: cannot stage MTP hidden state";return false;}
++        return exchange(rows,anchor,t1,suffix,err);
++    }
++    bool prompt_chunk(const core::WeightTable& weights,const float* taps,const float* residual,
++                      int64_t pos,int64_t rows,std::string& err){
++        const auto *hn=weights.find("output_hc_norm.weight"),*hd=weights.find("output_hc_down.weight"),*hu=weights.find("output_hc_up.weight");
++        if(!hn||!hd||!hu||!hn->data|| !(hd->hc_q8&&hu->hc_q8) && !(hd->data&&hu->data)){
++            err="DMTP: target final HC mixer is unavailable";return false;}
++        float* mixed=scratch_;float* xn=mixed+kChunk*N;float* lo=xn+8*HC*N;float* rs=lo+8*LR;
++        for(int64_t j=0;j<rows;j+=kChunk){
++            int count=(int)std::min<int64_t>(kChunk,rows-j);
++            for(int t=0;t<count;t+=8){
++                const int n=std::min(8,count-t);
++                kernels::FusedGrArgs a[kernels::kFusedGrMaxT];
++                for(int x=0;x<n;++x){
++                    auto& v=a[x];v.R=residual+(j+t+x)*HC*N;v.R_out=const_cast<float*>(v.R);
++                    v.w_norm=(const float*)hn->data;v.w_down=(const uint16_t*)hd->data;v.w_up=(const uint16_t*)hu->data;
++                    if(hd->hc_q8 && hu->hc_q8){v.q8_down=(const uint8_t*)hd->hc_q8;v.q8_up=(const uint8_t*)hu->hc_q8;}
++                    v.eps=1e-6f;v.lo=lo+x*LR;v.rs=rs+x*HC;v.mixed=mixed+(t+x)*N;
++                }
++                kernels::fused_gr_read_multi(a,n,xn,nullptr);
++            }
++            if(!append(taps+j*4*N,mixed,pos+j,count,err))return false;
++        }
++        return true;
++    }
++};
++}

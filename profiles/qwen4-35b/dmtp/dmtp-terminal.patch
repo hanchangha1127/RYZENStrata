@@ -1,0 +1,159 @@
+--- a/start.py
++++ b/start.py
+@@ -52,7 +52,7 @@
+         ap.error("choose a port between 1 and 65535")
+     config = expand(json.loads((RUNTIME / "server.template.json").read_text(encoding="utf-8-sig")))
+     cfg_args = config["args"]
+-    embedded = config.get("drafting") == "mtp"
++    embedded = config.get("drafting") == "dmtp"
+     ctx = SIZES[args.context]
+     cfg_args[cfg_args.index("--max-context")+1] = str(ctx)
+     config.update(port=args.port, context=ctx)
+@@ -121,7 +121,6 @@
+                 ap.error("prepared file is missing: " + str(path))
+         with tempfile.TemporaryDirectory(prefix="run-", dir=logdir) as state:
+             path = Path(state) / "server.json"
+-            path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+             env = {**os.environ, "PYTHONPATH": config["cwd"], "PYTHONUTF8": "1", "STRATA_OWNER_ATTEST_KEY": os.urandom(32).hex()}
+             if embedded:
+                 for probe in ("HC_UPMIX_CHECK", "IDX_FP16_CHECK", "SELECT_TWO_PASS_CHECK", "CVEC_FUSE_CHECK",
+@@ -130,24 +129,10 @@
+                     env.pop("STRATA_" + probe, None)
+             cmd = [str(python), "-m", "serve.server", "--engine", "strata", "--config", str(path),
+                    "--port", str(args.port), "--host", "127.0.0.1", "--parallel", "1", "--owner-fd", "0", "--shutdown-timeout", "5"]
+-            print(f"Qwen4-35B-A3B | GPU | Q8 KV | {'embedded MTP' if embedded else 'DFlash2'} | {ctx} tokens", flush=True)
+-            print("Local API:", endpoint + "/v1", "| Ctrl+C to stop.", flush=True)
+-            proc = subprocess.Popen(cmd, cwd=config["cwd"], stdin=subprocess.PIPE, env=env)
+-            pointer = Path(state) / "pointer"
+-            pointer.write_text(state, encoding="utf-8")
+-            pointer.replace(active)
+-            try:
+-                while proc.poll() is None and not (Path(state) / "stop").exists():
+-                    time.sleep(0.5)
+-            except KeyboardInterrupt:
+-                pass
+-            finally:
+-                proc.stdin.close()
+-                try:
+-                    proc.wait(timeout=60)
+-                finally:
+-                    active.unlink(missing_ok=True)
+-            return proc.returncode
++            from dmtp_host import serve
++            print(f"Qwen4-35B-A3B | GPU | Q8 KV | DMTP | {ctx} tokens", flush=True)
++            print("Local API:", endpoint + "/v1", flush=True)
++            return serve(RUNTIME, config, Path(state), active, cmd, env)
+ 
+ 
+ if __name__ == "__main__":
+--- a/terminal/strata_control/ryzen_policy.py
++++ b/terminal/strata_control/ryzen_policy.py
+@@ -150,9 +150,12 @@
+         return "Run setup again to prepare the native Qwen4-35B-A3B UD-Q4_K_M pack."
+     if cfg.get("vision") or cfg.get("images"):
+         return "This edition serves text only."
+-    if (cfg.get("drafting") != "mtp" or cfg.get("parallel") != 1 or values("--draft") != ["mtp"]
+-            or len(values("--mtp")) != 1 or "--draft-model" in args or "--draft-fallback" in args):
+-        return "This Qwen4 runtime requires the target GGUF's embedded MTP and a single GPU request slot."
++    if (cfg.get("drafting") != "dmtp" or cfg.get("parallel") != 1 or values("--draft") != ["dmtp"]
++            or len(values("--mtp")) != 1 or values("--spec") != ["8"] or "--draft-model" in args or "--draft-fallback" in args):
++        return "Qwen4 DMTP requires the embedded MTP, an eight-token verifier and one GPU request slot."
++    ipc = (cfg.get("env") or {}).get("STRATA_DMTP_SERVE_DIR")
++    if not ipc or not (Path(ipc) / "ready.json").is_file():
++        return "Start Qwen4 with its DMTP launcher to initialize the GPU draft worker."
+     if (isinstance(cfg.get("gpu"), list) or cfg.get("split_engine") or cfg.get("split_serve")
+             or cfg.get("split_fallback") or cfg.get("replicas") or cfg.get("gpu_roles")
+             or cfg.get("gpu_none") or "--cpu" in args):
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -774,6 +774,13 @@
+         self.session_save_reclaim = '--session-save-reclaim' in args
+         paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--pack")}
+         self.model_path = paths.get("--native") or paths.get("--pack", "pack/full")
++        is_dmtp = any(a == "--draft" and b == "dmtp" for a, b in zip(args, args[1:]))
++        self.dmtp_ipc = None
++        if is_dmtp:
++            directory = (os.environ if env is None else env).get("STRATA_DMTP_SERVE_DIR")
++            if not directory or not (Path(directory) / "ready.json").is_file():
++                raise EngineDied("DMTP worker is unavailable at engine startup")
++            self.dmtp_ipc = Path(directory)
+         self.log_path = log
+         self.proc, self.pump, self.log = None, None, None
+         self.ended, self.unloaded = True, True
+@@ -851,6 +858,7 @@
+         threading.Thread(target=self._ready_pump, args=(self.proc, ready_q), daemon=True).start()
+         ready_deadline = None if ENGINE_READY_S is None else time.monotonic() + ENGINE_READY_S
+         timed_out = False
++        dmtp_unconfirmed = False
+         while True:
+             left = None if ready_deadline is None else ready_deadline - time.monotonic()
+             if left is not None and left <= 0:
+@@ -867,6 +875,10 @@
+                     k, _, v = kv.partition("=")
+                     self.info[k] = int(v) if v.lstrip("-").isdigit() else v
+             if line.startswith("READY"):
++                if is_dmtp and self.info.get("drafting") != "dmtp":
++                    dmtp_unconfirmed = True
++                    proc.kill()
++                    break
+                 f = line.split()
+                 self.max_context = int(f[1])
+                 self.can_stop = "stop" in f[2:]
+@@ -889,6 +901,8 @@
+                     self.log.close()
+             except (OSError, subprocess.TimeoutExpired):
+                 pass
++            if dmtp_unconfirmed:
++                raise EngineDied("The native target did not confirm DMTP at readiness.")
+             if not timed_out and _attempt < START_RETRIES and \
+                     transient_start_failure(log, log_start, time.monotonic() - spawned_at, proc.returncode):
+                 wait_s = 2.0 * (2 ** _attempt)              # 2, 4, 8 s: the previous process's GPU queues go away
+@@ -959,7 +973,7 @@
+         try:                                            # which drafter runs, and in plain words why not the one that was asked for
+             if self.inkling_engine:
+                 self.info.update(inkling_kind.drafting_info(args, self.info))
+-            else:
++            elif not is_dmtp:
+                 self.info.update(drafting.engine_info(args, start_log_text(log, log_start), drafting.take_note()))
+         except Exception:                               # noqa: BLE001 - a note must never stop a start
+             pass
+@@ -1142,6 +1156,9 @@
+ 
+     def alive(self) -> bool:
+         proc = self.proc                                 # read once: restart() / close() may set it to None meanwhile
++        ipc = getattr(self, "dmtp_ipc", None)
++        if ipc is not None and (not (ipc / "ready.json").is_file() or (ipc / "error.txt").exists()):
++            return False
+         return proc is not None and not getattr(self, "ended", False) and proc.poll() is None
+ 
+     def exit_code(self, proc=None, timeout: float = 0.25):
+@@ -1266,7 +1283,7 @@
+             self.last.update(offloaded=int(f[15]))
+         for tok in f[16:]:                                # key=value fields after the positional ones (the prompt's
+             key, eq, value = tok.partition("=")           # first chunk and its streamed expert blobs)
+-            if eq and key in ("chunk", "experts_streamed"):
++            if eq and key in ("chunk", "experts_streamed", "dmtp_suffix_offered", "dmtp_suffix_accepted"):
+                 try:
+                     self.last[key] = int(value)
+                 except ValueError:
+--- a/terminal/serve/server_parts/core.py
++++ b/terminal/serve/server_parts/core.py
+@@ -412,7 +412,9 @@
+             "predicted_per_second": round(decoded / (decode_ms / 1000), 1) if decoded and decode_ms and decode_ms > 0 else None,
+             # the speculative drafts, as llama.cpp names them (from PR #83, @mikicvi): only when the engine reported them
+             **({"draft_n": int(last["drafts_offered"]), "draft_n_accepted": int(last["drafts_accepted"])}
+-               if last.get("drafts_offered") is not None else {})}
++               if last.get("drafts_offered") is not None else {}),
++            **({"dmtp_suffix_n": last["dmtp_suffix_offered"], "dmtp_suffix_n_accepted": last["dmtp_suffix_accepted"]}
++               if "dmtp_suffix_offered" in last and "dmtp_suffix_accepted" in last else {})}
+ 
+ 
+ def request_stats(segments: list[dict]) -> dict:
+@@ -426,6 +428,7 @@
+         else:
+             result.pop(key, None)
+     for key in ("prompt_ms", "decode_ms", "generated", "drafts_offered", "drafts_accepted",
++                "dmtp_suffix_offered", "dmtp_suffix_accepted",
+                 "hits", "lookups", "offloaded", "ram_blobs", "file_blobs", "file_mb", "experts_streamed"):
+         if key in ("decode_ms", "generated") and any(segment.get(key) is None for segment in segments):
+             result[key] = None

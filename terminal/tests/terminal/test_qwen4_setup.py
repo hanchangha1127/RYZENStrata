@@ -210,6 +210,28 @@ def test_standard_mtp_refuses_to_reuse_live_dflash2(launcher, tmp_path):
     spawn.assert_not_called()
 
 
+def test_dmtp_uses_pinned_worker_weights_and_preserves_profile_choice(profile, local_release, tmp_path, monkeypatch):
+    import qwen4_dmtp_setup
+
+    models = tmp_path / "dmtp-model"
+    original = models / "DMTP-test" / "draft" / "model.safetensors"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"test model weights")
+    asset = profile.Asset("https://example.invalid/model.safetensors", original.stat().st_size,
+                          hashlib.sha256(original.read_bytes()).hexdigest())
+    monkeypatch.setattr(profile, "DMTP_FILES", (asset,))
+    monkeypatch.setattr(profile, "DMTP_PACKAGE", profile.PACKAGE)
+    monkeypatch.setattr(profile, "TARGET_SHARDS", profile.MODELS)
+    monkeypatch.setattr(qwen4_dmtp_setup, "prepare_python", lambda runtime: None)
+    assert profile.standard_drafting(models, "dmtp") == "dmtp"
+    profile.install(models, dmtp=True)
+    assert (models / "strata-native/dmtp/model.safetensors").read_bytes() == original.read_bytes()
+    template = models / "strata-native/server.template.json"
+    template.write_text(json.dumps({"model_name": "qwen4-35b-a3b-ud-q4_k_m", "drafting": "dmtp"}))
+    profile.install(models, dmtp=True)
+    assert profile.standard_drafting(models, None) == "dmtp"
+
+
 def test_mix33_plan_and_missing_weight_do_not_acquire(profile, monkeypatch, tmp_path, capsys):
     import agent_setup
     from strata_control import ryzen_policy

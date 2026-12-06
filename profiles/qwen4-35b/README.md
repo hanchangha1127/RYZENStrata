@@ -2,6 +2,8 @@
 
 The Windows x64 standalone package serves the Unsloth UD-Q4_K_M model with its native 1,048,576-token context on a Radeon gfx1151 GPU. It runs a single request at a time. It uses Q8 KV, fused QSA attention, direct SSD reads of the N-gram table and the Magnitude DFlash2 drafter. The two target shards supply the original expert tensors and N-gram rows.
 
+For GPU DMTP, select `--drafting dmtp` with the agent installer. [DMTP serving](https://github.com/hanchangha1127/RYZENStrata/blob/main/profiles/qwen4-35b/dmtp/README.md)
+
 For the embedded MTP option, select `--drafting mtp` with the agent installer. This uses only the two original target shards. [Embedded MTP setup](https://github.com/hanchangha1127/RYZENStrata/blob/main/profiles/qwen4-35b/mtp/README.md)
 
 ## Install from the repository on Windows

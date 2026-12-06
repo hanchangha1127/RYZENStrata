@@ -373,9 +373,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=(MODEL, *QWEN4_MODELS), type=str.lower, default=MODEL,
                         help="model profile (default: %(default)s)")
-    parser.add_argument("--drafting", choices=("mtp", "dflash2"), type=str.lower,
+    parser.add_argument("--drafting", choices=("mtp", "dflash2", "dmtp"), type=str.lower,
                         help="standard Qwen4 drafter (reuse installed mode, DFlash2 on a fresh installation)")
     parser.add_argument("--plan", action="store_true", help="check hardware and print the launch plan without setup")
+    parser.add_argument("--no-start", action="store_true", help="install the files without starting an inference server")
     parser.add_argument("--build-engine", action="store_true", help="build the Windows HIP engine from source")
     parser.add_argument("--data-dir", type=Path, help="model directory on an SSD")
     parser.add_argument("--port", type=int, default=8080, help="local API port (default: 8080)")
@@ -407,22 +408,27 @@ def main() -> None:
         data_dir = (args.data_dir or default_data_dir() / args.model).resolve()
         mix33 = args.model == MIX33_MODEL
         drafting = "mtp" if mix33 else qwen4_setup.standard_drafting(data_dir, args.drafting)
-        use_standard_mtp = not mix33 and drafting == "mtp"
+        selection = {"mix33": mix33, "mtp": not mix33 and drafting == "mtp"}
+        if drafting == "dmtp":
+            selection["dmtp"] = True
         if issue := ryzen_policy.host_hardware_problem():
             raise SystemExit(issue)
         ssd = is_ssd(data_dir)
         print(f"Ryzen gfx1151 and 64 GiB installed-memory checks passed. Qwen4 context: {context} tokens.", flush=True)
         print(f"SSD check: {'SSD' if ssd else 'unverified'} ({data_dir})", flush=True)
         if args.plan:
-            qwen4_setup.plan(data_dir, mix33=mix33, mtp=use_standard_mtp)
+            qwen4_setup.plan(data_dir, **selection)
             return
         if not ssd:
             raise SystemExit(f"Could not verify that {data_dir} is on an SSD. Set --data-dir to a local SSD directory.")
-        if args.drafting == "mtp" and qwen4_setup.standard_drafting(data_dir, None) != "mtp":
+        if args.drafting in ("mtp", "dmtp") and qwen4_setup.standard_drafting(data_dir, None) != drafting:
             # A live owner might reload its runtime modules. Detect a conflicting server before changing files.
             client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            qwen4_loaded(client, f"http://127.0.0.1:{args.port}", None, QWEN4_MODEL, "mtp")
-        qwen4_setup.install(data_dir, mix33=mix33, mtp=use_standard_mtp)
+            qwen4_loaded(client, f"http://127.0.0.1:{args.port}", None, QWEN4_MODEL, drafting)
+        qwen4_setup.install(data_dir, **selection)
+        if args.no_start:
+            print(f"Prepared {drafting} in {data_dir}. Use the Start batch file when ready.")
+            return
         start_qwen4(data_dir, args.port, context, QWEN4_MODELS[args.model], None if mix33 else drafting)
         return
 
@@ -470,6 +476,8 @@ def main() -> None:
         directory = windows_engine(python, build_engine=args.build_engine)
         engine_env = {"STRATA_RYZEN_ENGINE_DIR": str(directory)}
     run([python, TERMINAL / "setup.py", "--yes", "--no-start", "--port", str(args.port), *data], extra_env=engine_env)
+    if args.no_start:
+        return
     run([python, *launch, "--yes", "--no-tui"], extra_env=engine_env)
     verify_api(args.port)
 

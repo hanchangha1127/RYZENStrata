@@ -43,3 +43,4 @@ terminal/tools/image/gate/data/** -text
 profiles/qwen4-abliterated/strata-native/source/*.patch text eol=lf whitespace=-blank-at-eol
 profiles/qwen4-35b/strata-native/source/ud-embedded-mtp.patch text eol=lf whitespace=-blank-at-eol
 profiles/qwen4-35b/mtp/*.patch text eol=lf whitespace=-blank-at-eol
+profiles/qwen4-35b/dmtp/*.patch text eol=lf whitespace=-blank-at-eol
