@@ -11,8 +11,8 @@ At least 48 GiB of graphics memory is recommended. See [docs/AI_REFERENCE.md](do
 for product details and [docs/AI_SETUP.md](docs/AI_SETUP.md) for setup from this fork.
 
 Qwen3.8 defaults to 262,144 context tokens with DFlash2 Q4_0. Both Qwen4
-profiles default to 1,048,576 tokens and one request slot. UD-Q4_K_M uses
-DFlash2 BF16. Mix-33G drafts exclusively with its GGUF's embedded MTP block.
+profiles default to 1,048,576 tokens and one request slot. A fresh UD-Q4_K_M setup defaults to DFlash2 BF16. Select
+`--drafting mtp` to use only the two target GGUF shards and their embedded MTP. Mix-33G drafts exclusively with its GGUF's embedded MTP block.
 All three use Q8 KV, fused GPU attention and direct SSD reads of the N-gram table.
 Keep model numerical work on the GPU. Do not add a fallback that computes it on
 the CPU. Tokenization, file reads, GPU scheduling, and API handling are host work.

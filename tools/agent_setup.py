@@ -309,20 +309,31 @@ def verify_api(port: int, model: str = MODEL) -> None:
     print(f"RYZENStrata answered at {base}/v1")
 
 
-def qwen4_loaded(client, base: str, context: int, model: str = QWEN4_MODEL) -> bool:
+def qwen4_loaded(client, base: str, context: int | None, model: str = QWEN4_MODEL, drafting: str | None = None) -> bool:
     try:
         with client.open(base + "/v1/models", timeout=2) as response:
             models = json.load(response).get("data", [])
-        return any(item.get("id") == model and item.get("context_length") == context
-                   and item.get("status", {}).get("value") == "loaded" for item in models)
+        loaded = any(item.get("id") == model and (context is None or item.get("context_length") == context)
+                     and item.get("status", {}).get("value") == "loaded" for item in models)
     except (OSError, ValueError, AttributeError):
         return False
+    if loaded and drafting is not None:
+        try:
+            with client.open(base + "/metrics", timeout=5) as response:
+                current = json.load(response).get("engine", {}).get("drafting")
+        except (OSError, ValueError, AttributeError) as error:
+            raise SystemExit(f"Could not verify the drafter of the running {model} at {base}: {error}") from None
+        if current != drafting:
+            raise SystemExit(f"{model} at {base}/v1 reports drafting={current!r}; requested {drafting}. "
+                             "Stop that server and rerun setup after any active request finishes.")
+    return loaded
 
 
-def start_qwen4(data_dir: Path, port: int, context: int, model: str = QWEN4_MODEL) -> None:
+def start_qwen4(data_dir: Path, port: int, context: int, model: str = QWEN4_MODEL,
+                drafting: str | None = None) -> None:
     base = f"http://127.0.0.1:{port}"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    if qwen4_loaded(client, base, context, model):
+    if qwen4_loaded(client, base, context, model, drafting):
         # Enqueuing a probe on a busy single-slot server can wait behind hours of generation.
         with client.open(base + "/status", timeout=5) as response:
             busy = json.load(response).get("busy")
@@ -346,7 +357,7 @@ def start_qwen4(data_dir: Path, port: int, context: int, model: str = QWEN4_MODE
         status = proc.poll()
         if status not in (0, None):
             raise SystemExit(f"Qwen4 launcher exited with status {status}. See {log.name}")
-        if qwen4_loaded(client, base, context, model):
+        if qwen4_loaded(client, base, context, model, drafting):
             break
         if status == 0:
             raise SystemExit(f"The Qwen4 launcher exited without serving the requested model and context. See {log.name}")
@@ -362,6 +373,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", choices=(MODEL, *QWEN4_MODELS), type=str.lower, default=MODEL,
                         help="model profile (default: %(default)s)")
+    parser.add_argument("--drafting", choices=("mtp", "dflash2"), type=str.lower,
+                        help="standard Qwen4 drafter (reuse installed mode, DFlash2 on a fresh installation)")
     parser.add_argument("--plan", action="store_true", help="check hardware and print the launch plan without setup")
     parser.add_argument("--build-engine", action="store_true", help="build the Windows HIP engine from source")
     parser.add_argument("--data-dir", type=Path, help="model directory on an SSD")
@@ -378,6 +391,8 @@ def main() -> None:
         parser.error("RYZENStrata needs Windows x64 or native x86-64 Linux.")
     if sys.version_info < (3, 10):
         parser.error("Python 3.10 or newer is required.")
+    if args.drafting and args.model != QWEN4_PROFILE:
+        parser.error("--drafting selects the drafter of the standard qwen4-35b-a3b profile")
 
     if args.model in QWEN4_MODELS:
         if not WINDOWS or sys.maxsize <= 2**32:
@@ -390,18 +405,25 @@ def main() -> None:
 
         context = args.context or 1048576
         data_dir = (args.data_dir or default_data_dir() / args.model).resolve()
+        mix33 = args.model == MIX33_MODEL
+        drafting = "mtp" if mix33 else qwen4_setup.standard_drafting(data_dir, args.drafting)
+        use_standard_mtp = not mix33 and drafting == "mtp"
         if issue := ryzen_policy.host_hardware_problem():
             raise SystemExit(issue)
         ssd = is_ssd(data_dir)
         print(f"Ryzen gfx1151 and 64 GiB installed-memory checks passed. Qwen4 context: {context} tokens.", flush=True)
         print(f"SSD check: {'SSD' if ssd else 'unverified'} ({data_dir})", flush=True)
         if args.plan:
-            qwen4_setup.plan(data_dir, mix33=args.model == MIX33_MODEL)
+            qwen4_setup.plan(data_dir, mix33=mix33, mtp=use_standard_mtp)
             return
         if not ssd:
             raise SystemExit(f"Could not verify that {data_dir} is on an SSD. Set --data-dir to a local SSD directory.")
-        qwen4_setup.install(data_dir, mix33=args.model == MIX33_MODEL)
-        start_qwen4(data_dir, args.port, context, QWEN4_MODELS[args.model])
+        if args.drafting == "mtp" and qwen4_setup.standard_drafting(data_dir, None) != "mtp":
+            # A live owner might reload its runtime modules. Detect a conflicting server before changing files.
+            client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            qwen4_loaded(client, f"http://127.0.0.1:{args.port}", None, QWEN4_MODEL, "mtp")
+        qwen4_setup.install(data_dir, mix33=mix33, mtp=use_standard_mtp)
+        start_qwen4(data_dir, args.port, context, QWEN4_MODELS[args.model], None if mix33 else drafting)
         return
 
     if args.context is not None and not 1024 <= args.context <= ryzen_policy.DEFAULT_CONTEXT:

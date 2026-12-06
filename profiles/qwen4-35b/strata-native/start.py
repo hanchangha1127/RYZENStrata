@@ -52,6 +52,7 @@ def main():
         ap.error("choose a port between 1 and 65535")
     config = expand(json.loads((RUNTIME / "server.template.json").read_text(encoding="utf-8-sig")))
     cfg_args = config["args"]
+    embedded = config.get("drafting") == "mtp"
     ctx = SIZES[args.context]
     cfg_args[cfg_args.index("--max-context")+1] = str(ctx)
     config.update(port=args.port, context=ctx)
@@ -88,9 +89,8 @@ def main():
             raise
         try:
             local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with local.open(endpoint + "/v1/models", timeout=3) as response:
-                entries = json.load(response).get("data", [])
-            if any(row.get("id") == config["model_name"] and row.get("context_length") == ctx for row in entries):
+            from desktop import loaded
+            if loaded(local, endpoint + "/v1", config["model_name"], ctx, config.get("drafting")):
                 print("Already running:", endpoint + "/v1")
                 return 0
         except (ValueError, OSError):
@@ -104,9 +104,18 @@ def main():
         except OSError:
             ap.error("Qwen4 is already starting or running from this folder.")
         python = python_for_server()
-        if not (RUNTIME / "assets/artifact-sha256.json").is_file():
+        manifest = "target-manifest.json" if embedded else "artifact-sha256.json"
+        if not (RUNTIME / "assets" / manifest).is_file():
             subprocess.run([str(python), str(RUNTIME / "prepare_assets.py"), "--model-dir", str(MODELS)], check=True)
+        if embedded and not (RUNTIME / "mtp").is_dir():
+            subprocess.run([str(python), str(RUNTIME / "prepare_mtp.py")], check=True)
+        if embedded:
+            for name in ("dense.txt", "dense.bin", "experts.txt", "experts.gguf.txt", "source.gguf.txt", "sha256.json"):
+                if not (RUNTIME / "mtp" / name).is_file():
+                    ap.error("incomplete embedded MTP pack: missing " + name)
         for flag in ("--native-dense-gguf", "--expert-profile", "--draft-model", "--mtp-draft-vocab"):
+            if flag not in cfg_args:
+                continue
             path = Path(cfg_args[cfg_args.index(flag)+1])
             if not path.is_file():
                 ap.error("prepared file is missing: " + str(path))
@@ -114,9 +123,14 @@ def main():
             path = Path(state) / "server.json"
             path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
             env = {**os.environ, "PYTHONPATH": config["cwd"], "PYTHONUTF8": "1", "STRATA_OWNER_ATTEST_KEY": os.urandom(32).hex()}
+            if embedded:
+                for probe in ("HC_UPMIX_CHECK", "IDX_FP16_CHECK", "SELECT_TWO_PASS_CHECK", "CVEC_FUSE_CHECK",
+                              "DBG_FEAT", "DBG_ROUTE_OVERRIDE", "LOGITS_DUMP", "DUMP_FIRST_LOGITS",
+                              "MTP_TOP2", "LOGPOS", "FOLLOW_LOGPOS", "SPEC_PROB"):
+                    env.pop("STRATA_" + probe, None)
             cmd = [str(python), "-m", "serve.server", "--engine", "strata", "--config", str(path),
                    "--port", str(args.port), "--host", "127.0.0.1", "--parallel", "1", "--owner-fd", "0", "--shutdown-timeout", "5"]
-            print("Qwen4-35B-A3B | GPU | Q8 KV | DFlash2 | %d tokens" % ctx, flush=True)
+            print(f"Qwen4-35B-A3B | GPU | Q8 KV | {'embedded MTP' if embedded else 'DFlash2'} | {ctx} tokens", flush=True)
             print("Local API:", endpoint + "/v1", "| Ctrl+C to stop.", flush=True)
             proc = subprocess.Popen(cmd, cwd=config["cwd"], stdin=subprocess.PIPE, env=env)
             pointer = Path(state) / "pointer"

@@ -41,3 +41,5 @@ terminal/tools/image/gate/data/** -text
 
 # Unified diffs include a single space for empty context lines.
 profiles/qwen4-abliterated/strata-native/source/*.patch text eol=lf whitespace=-blank-at-eol
+profiles/qwen4-35b/strata-native/source/ud-embedded-mtp.patch text eol=lf whitespace=-blank-at-eol
+profiles/qwen4-35b/mtp/*.patch text eol=lf whitespace=-blank-at-eol

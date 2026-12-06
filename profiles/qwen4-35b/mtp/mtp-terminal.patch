@@ -1,0 +1,14 @@
+--- a/terminal/strata_control/ryzen_policy.py
++++ b/terminal/strata_control/ryzen_policy.py
+@@ -150,8 +150,9 @@
+         return "Run setup again to prepare the native Qwen4-35B-A3B UD-Q4_K_M pack."
+     if cfg.get("vision") or cfg.get("images"):
+         return "This edition serves text only."
+-    if cfg.get("drafting") not in (None, DRAFTER, "off") or "--mtp" in args:
+-        return "This edition supports DFlash2 Q4_0 drafting or drafting off. Run setup again."
++    if (cfg.get("drafting") != "mtp" or cfg.get("parallel") != 1 or values("--draft") != ["mtp"]
++            or len(values("--mtp")) != 1 or "--draft-model" in args or "--draft-fallback" in args):
++        return "This Qwen4 runtime requires the target GGUF's embedded MTP and a single GPU request slot."
+     if (isinstance(cfg.get("gpu"), list) or cfg.get("split_engine") or cfg.get("split_serve")
+             or cfg.get("split_fallback") or cfg.get("replicas") or cfg.get("gpu_roles")
+             or cfg.get("gpu_none") or "--cpu" in args):

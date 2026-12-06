@@ -1,0 +1,49 @@
+--- a/engine/include/strata/core/embedded_mtp.hpp
++++ b/engine/include/strata/core/embedded_mtp.hpp
+@@ -1,4 +1,4 @@
+-// Optional Qwen4-35B/Mix-33G embedded MTP index. All offsets are absolute bytes in the target GGUF.
++// Optional Qwen4-35B/UD-Q4_K_M embedded MTP index. All offsets are absolute bytes in the target GGUF.
+ #pragma once
+ #include <array>
+ #include <cstdint>
+@@ -7,6 +7,7 @@
+ 
+ namespace strata::core {
+ struct EmbeddedMtpExperts {
++    static constexpr const char* source_name = "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf";
+     static constexpr uint64_t count = 256;
+     static constexpr uint64_t role_bytes = (2048ull * 512 / 256) * 176; // Q5_K
+     static constexpr uint64_t blob_bytes = 3 * role_bytes;
+--- a/engine/src/core/mtp.cpp
++++ b/engine/src/core/mtp.cpp
+@@ -214,8 +214,8 @@
+                              std::string& err) {
+     std::string filename;
+     std::ifstream marker(dir + "/source.gguf.txt");
+-    if (!std::getline(marker, filename) || filename != "Qwen4-35B-A3B-abliterated-Mix-33G.gguf") {
+-        err = "mtp: the embedded expert index needs its original Mix-33G GGUF"; return false;
++    if (!std::getline(marker, filename) || filename != EmbeddedMtpExperts::source_name) {
++        err = "mtp: the embedded expert index needs the original UD-Q4_K_M target shard"; return false;
+     }
+     const auto path = std::filesystem::u8path(dir).parent_path().parent_path() / filename;
+     try {
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -4399,13 +4399,15 @@
+             std::string source_name;
+             std::getline(marker, source_name);
+             std::error_code ec;
+-            if (source_name == "Qwen4-35B-A3B-abliterated-Mix-33G.gguf") {
++            uint64_t indexed_bytes = 0;
++            if (source_name == strata::core::EmbeddedMtpExperts::source_name &&
++                strata::core::EmbeddedMtpExperts::indexed_bytes(o.mtp, indexed_bytes)) {
+                 const auto source = std::filesystem::u8path(o.mtp).parent_path().parent_path() / source_name;
+                 embedded_mtp = std::filesystem::equivalent(source, std::filesystem::u8path(o.native_preset), ec);
+             }
+         }
+         if (!embedded_mtp && (o.draft_auto || o.draft_fallback == "mtp" || (!o.mtp.empty() && o.draft != "dflash2") || o.draft == "mtp")) {
+-            std::fprintf(stderr, "RYZENStrata supports Q4_0 DFlash2 or unassisted decoding\n");
++            std::fprintf(stderr, "RYZENStrata: invalid draft configuration or missing embedded MTP index for the target GGUF\n");
+             return 2;
+         }
+         if (std::getenv("STRATA_LOGPOS") != nullptr || std::getenv("STRATA_FOLLOW_LOGPOS") != nullptr) {

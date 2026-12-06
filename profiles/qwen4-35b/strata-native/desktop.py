@@ -14,12 +14,16 @@ RUNTIME = Path(__file__).resolve().parent
 CONTEXTS = {"256k": 262144, "1m": 1048576}
 
 
-def loaded(client, url, model, context):
+def loaded(client, url, model, context, drafting=None):
     try:
         with client.open(url + "/models", timeout=2) as response:
             entries = json.load(response)["data"]
-        return any(item["id"] == model and item.get("context_length") == context
-                   and item.get("status", {}).get("value") == "loaded" for item in entries)
+        matches = any(item["id"] == model and item.get("context_length") == context
+                      and item.get("status", {}).get("value") == "loaded" for item in entries)
+        if matches and model == "qwen4-35b-a3b-ud-q4_k_m" and drafting:
+            with client.open(url.removesuffix("/v1") + "/metrics", timeout=3) as response:
+                return json.load(response)["engine"].get("drafting") == drafting
+        return matches
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -52,10 +56,11 @@ def main():
                "--context", args.context]
     if args.stop:
         return subprocess.call(command + ["--stop"], cwd=RUNTIME)
-    model = json.loads((RUNTIME / "server.template.json").read_text(encoding="utf-8-sig"))["model_name"]
+    config = json.loads((RUNTIME / "server.template.json").read_text(encoding="utf-8-sig"))
+    model = config["model_name"]
     url = f"http://127.0.0.1:{args.port}/v1"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    if loaded(client, url, model, CONTEXTS[args.context]):
+    if loaded(client, url, model, CONTEXTS[args.context], config.get("drafting")):
         print("Already running:", url)
         return 0
 
@@ -73,7 +78,7 @@ def main():
                 stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
                 print(stream.read().decode("utf-8", errors="replace").strip(), file=sys.stderr)
             raise SystemExit(f"Startup failed (exit {status}). See {log.name}")
-        if loaded(client, url, model, CONTEXTS[args.context]):
+        if loaded(client, url, model, CONTEXTS[args.context], config.get("drafting")):
             print(f"Ready: {url}", flush=True)
             return 0
         if status == 0:

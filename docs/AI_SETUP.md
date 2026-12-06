@@ -15,6 +15,10 @@ py -3 tools/agent_setup.py --model qwen4-35b-a3b-abliterated-mix-33g --data-dir 
 
 The profile runs one request at a time at 1,048,576 context tokens with Q8 KV, fused GPU attention and direct SSD reads of the N-gram table. The only drafter is the GGUF's own MTP layer. The default API model ID is `qwen4-35b-a3b-abliterated-mix-33g`. [Mix-33G setup and verification](../profiles/qwen4-abliterated/README.md)
 
+### Unsloth UD-Q4_K_M with embedded MTP
+
+Use `py -3 tools/agent_setup.py --model qwen4-35b-a3b --drafting mtp --data-dir 'D:\Models\qwen4'` on Windows with your SSD folder. The target and embedded MTP use the same original Unsloth GGUFs. Setup reuses an existing MTP selection for that model directory. [Embedded MTP setup](../profiles/qwen4-35b/mtp/README.md)
+
 ### Unsloth UD-Q4_K_M with DFlash2
 
 Install the AMD graphics driver and 64-bit Python 3.10 or later. From the repository root, preview the Qwen4 installation and then run it.

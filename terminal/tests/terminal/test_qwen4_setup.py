@@ -171,6 +171,45 @@ def test_wrong_context_cannot_satisfy_launch_check(launcher, tmp_path):
     assert [call.args[0] for call in client.open.call_args_list] == ["http://127.0.0.1:9123/v1/models"] * 2
 
 
+def test_standard_mtp_reuses_only_its_target_shards_and_selects_its_own_runtime(
+        profile, local_release, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "model"
+    monkeypatch.setattr(profile, "MTP_PACKAGE", profile.PACKAGE)
+    monkeypatch.setattr(profile, "TARGET_SHARDS", profile.MODELS)
+    # A DFlash2 download would try to read an unavailable external file.
+    monkeypatch.setattr(profile, "MODELS", (*profile.MODELS, profile.Asset("missing/DFlash2.gguf", 100, "")))
+    profile.plan(folder, mtp=True)
+    plan = capsys.readouterr().out
+    assert "embedded MTP" in plan and "DFlash2.gguf" not in plan
+    assert not folder.exists()
+    profile.install(folder, mtp=True)
+    assert (folder / local_release.name).read_bytes() == local_release.read_bytes()
+    assert not (folder / "DFlash2.gguf").exists()
+
+
+def test_standard_drafting_is_sticky_for_the_same_model_only(profile, tmp_path):
+    assert profile.standard_drafting(tmp_path, None) == "dflash2"
+    assert profile.standard_drafting(tmp_path, "mtp") == "mtp"
+    path = tmp_path / "strata-native" / "server.template.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"model_name": "other", "drafting": "mtp"}))
+    assert profile.standard_drafting(tmp_path, None) == "dflash2"
+    path.write_text(json.dumps({"model_name": "qwen4-35b-a3b-ud-q4_k_m", "drafting": "mtp"}))
+    assert profile.standard_drafting(tmp_path, None) == "mtp"
+    with pytest.raises(SystemExit, match="separate --data-dir"):
+        profile.standard_drafting(tmp_path, "dflash2")
+
+
+def test_standard_mtp_refuses_to_reuse_live_dflash2(launcher, tmp_path):
+    setup, client, spawn, replies = launcher
+    replies(model_listing(1048576), {"engine": {"drafting": "dflash2"}})
+    with pytest.raises(SystemExit, match="requested mtp"):
+        setup.start_qwen4(tmp_path, 9123, 1048576, setup.QWEN4_MODEL, "mtp")
+    assert [call.args[0] for call in client.open.call_args_list] == [
+        "http://127.0.0.1:9123/v1/models", "http://127.0.0.1:9123/metrics"]
+    spawn.assert_not_called()
+
+
 def test_mix33_plan_and_missing_weight_do_not_acquire(profile, monkeypatch, tmp_path, capsys):
     import agent_setup
     from strata_control import ryzen_policy
